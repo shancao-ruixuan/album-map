@@ -1,0 +1,609 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MapPin, Move, Upload, X } from 'lucide-react';
+import type {
+  ClusterDensity,
+  MapStyleId,
+  PhotoItem,
+  PinMode,
+  PlaceSearchResult,
+  ToastMessage,
+  UserLocation,
+} from './types/photo';
+import {
+  clearAllPhotos,
+  deletePhoto,
+  getAllPhotos,
+  getMeta,
+  savePhoto,
+  savePhotos,
+  setMeta,
+} from './utils/db';
+import { generateDemoPhotos } from './utils/demoPhotos';
+import { reverseGeocode } from './utils/geocode';
+import { createId } from './utils/imageUtils';
+import { PhotoMap, type PhotoMapHandle } from './components/PhotoMap';
+import { TopBar } from './components/TopBar';
+import { FloatingActions } from './components/FloatingActions';
+import { ClusterDrawer, type DrawerState } from './components/ClusterDrawer';
+import { CameraModal } from './components/CameraModal';
+import { UploadModal } from './components/UploadModal';
+import { PhotoLightbox } from './components/PhotoLightbox';
+import { ToastStack } from './components/Toast';
+
+export default function App() {
+  const mapRef = useRef<PhotoMapHandle | null>(null);
+
+  const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
+  // Map & visual states
+  const [mapStyle, setMapStyle] = useState<MapStyleId>('apple');
+  const [clusterDensity, setClusterDensity] = useState<ClusterDensity>('standard');
+  const [pinsVisible, setPinsVisible] = useState(true);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [dragRelocateEnabled, setDragRelocateEnabled] = useState(false);
+
+  // Geolocation
+  const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
+  const [locating, setLocating] = useState(false);
+
+  // Drawer & selection states
+  const [drawerState, setDrawerState] = useState<DrawerState>('collapsed');
+  const [viewportPhotos, setViewportPhotos] = useState<PhotoItem[]>([]);
+  const [activeCluster, setActiveCluster] = useState<{
+    photos: PhotoItem[];
+    title: string;
+  } | null>(null);
+  const [lightboxPhotoId, setLightboxPhotoId] = useState<string | null>(null);
+
+  // Modals & pin-drop workflows
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [uploadState, setUploadState] = useState<{
+    open: boolean;
+    initialFiles: File[];
+    presetCoord: { lat: number; lng: number } | null;
+  }>({ open: false, initialFiles: [], presetCoord: null });
+  const [pinMode, setPinMode] = useState<PinMode>(null);
+  const [windowDragOver, setWindowDragOver] = useState(false);
+
+  // Toasts
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
+    const id = createId();
+    setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3200);
+  }, []);
+
+  // Load persisted photos or initialize demo travel footprints on first visit
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const existing = await getAllPhotos();
+      const initialized = await getMeta<boolean>('demoInitialized');
+      if (cancelled) return;
+
+      if (existing.length === 0 && !initialized) {
+        const demos = generateDemoPhotos();
+        await savePhotos(demos);
+        await setMeta('demoInitialized', true);
+        if (!cancelled) {
+          setPhotos(demos);
+          setLoaded(true);
+          setTimeout(() => mapRef.current?.fitToPhotos(demos), 350);
+        }
+      } else {
+        setPhotos(existing);
+        setLoaded(true);
+        if (existing.length > 0) {
+          setTimeout(() => mapRef.current?.fitToPhotos(existing), 350);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Derived collections
+  const displayedPhotos = useMemo(
+    () => (onlyFavorites ? photos.filter((p) => p.isFavorite) : photos),
+    [photos, onlyFavorites]
+  );
+
+  const unpinnedPhotos = useMemo(
+    () => photos.filter((p) => p.lat === null || p.lng === null),
+    [photos]
+  );
+
+  const drawerPhotos = activeCluster ? activeCluster.photos : viewportPhotos;
+  const drawerTitle = activeCluster
+    ? activeCluster.title
+    : `当前视野 · ${viewportPhotos.length} 张照片`;
+
+  const activeLightboxPhoto = useMemo(
+    () => (lightboxPhotoId ? photos.find((p) => p.id === lightboxPhotoId) ?? null : null),
+    [photos, lightboxPhotoId]
+  );
+
+  const lightboxList = useMemo(() => {
+    if (!activeLightboxPhoto) return [];
+    if (drawerPhotos.some((p) => p.id === activeLightboxPhoto.id)) {
+      return drawerPhotos;
+    }
+    return displayedPhotos;
+  }, [activeLightboxPhoto, drawerPhotos, displayedPhotos]);
+
+  // Keep activeCluster synchronized if photos get edited/deleted
+  useEffect(() => {
+    if (!activeCluster) return;
+    const byId = new Map(photos.map((p) => [p.id, p]));
+    const refreshed = activeCluster.photos
+      .map((p) => byId.get(p.id))
+      .filter((p): p is PhotoItem => Boolean(p));
+    if (refreshed.length === 0) {
+      setActiveCluster(null);
+    } else if (refreshed.length !== activeCluster.photos.length) {
+      setActiveCluster({
+        photos: refreshed,
+        title: activeCluster.title.replace(/\d+ 张照片/, `${refreshed.length} 张照片`),
+      });
+    }
+  }, [photos, activeCluster]);
+
+  // Geolocation handler
+  const handleLocateMe = useCallback(() => {
+    if (!navigator.geolocation) {
+      pushToast('当前浏览器不支持地理位置定位', 'error');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const loc: UserLocation = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          timestamp: Date.now(),
+        };
+        setUserLocation(loc);
+        setLocating(false);
+        mapRef.current?.flyTo(loc.lat, loc.lng, 14);
+        const place = await reverseGeocode(loc.lat, loc.lng);
+        pushToast(`已定位到：${place}`, 'success');
+      },
+      (err) => {
+        setLocating(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          pushToast('定位权限被拒绝，请在浏览器地址栏开启定位权限，或直接搜索地点', 'warning');
+        } else if (err.code === err.TIMEOUT) {
+          pushToast('获取定位超时，请检查系统定位服务后重试', 'warning');
+        } else {
+          pushToast('暂无法获取当前位置，您可使用搜索栏或地图点击标点', 'warning');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  }, [pushToast]);
+
+  // Save camera photo
+  const handleSaveCameraPhoto = useCallback(
+    async (photo: PhotoItem, needManualPin: boolean) => {
+      await savePhoto(photo);
+      setPhotos((prev) => [photo, ...prev]);
+
+      if (needManualPin) {
+        setPinMode({ type: 'place-unpinned', photoIds: [photo.id] });
+        pushToast('照片已拍摄，请在地图上点击想要标记的位置', 'info');
+      } else if (photo.lat !== null && photo.lng !== null) {
+        setPinsVisible(true);
+        mapRef.current?.flyTo(photo.lat, photo.lng, 15);
+        pushToast(`已保存并标记到 ${photo.placeName || '地图'}`, 'success');
+      }
+    },
+    [pushToast]
+  );
+
+  // Import uploaded photos
+  const handleImportPhotos = useCallback(
+    async (newPhotos: PhotoItem[], unpinnedIds: string[]) => {
+      await savePhotos(newPhotos);
+      setPhotos((prev) => [...newPhotos, ...prev]);
+      setPinsVisible(true);
+
+      const pinned = newPhotos.filter((p) => p.lat !== null && p.lng !== null);
+      if (pinned.length > 0 && unpinnedIds.length === 0) {
+        mapRef.current?.fitToPhotos(pinned);
+        pushToast(`成功添加 ${newPhotos.length} 张照片到地图`, 'success');
+      } else if (unpinnedIds.length > 0) {
+        setPinMode({ type: 'place-unpinned', photoIds: unpinnedIds });
+        pushToast(
+          `已导入 ${newPhotos.length} 张照片，点击地图为剩余 ${unpinnedIds.length} 张标记位置`,
+          'info'
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  // Update photo metadata or location
+  const handleUpdatePhoto = useCallback(
+    async (updated: PhotoItem) => {
+      await savePhoto(updated);
+      setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    },
+    []
+  );
+
+  // Delete photo
+  const handleDeletePhoto = useCallback(
+    async (id: string) => {
+      await deletePhoto(id);
+      setPhotos((prev) => prev.filter((p) => p.id !== id));
+      pushToast('已删除照片', 'info');
+    },
+    [pushToast]
+  );
+
+  // Drag-relocate existing photo pin
+  const handlePhotoRelocated = useCallback(
+    async (photoId: string, lat: number, lng: number) => {
+      const target = photos.find((p) => p.id === photoId);
+      if (!target) return;
+      const placeName = await reverseGeocode(lat, lng);
+      const updated: PhotoItem = { ...target, lat, lng, placeName };
+      await savePhoto(updated);
+      setPhotos((prev) => prev.map((p) => (p.id === photoId ? updated : p)));
+      pushToast(`已移动「${target.title}」至 ${placeName}`, 'success');
+    },
+    [photos, pushToast]
+  );
+
+  // Handle map click while in Pin Drop / Relocate / Place-Unpinned mode
+  const handleMapClickForPin = useCallback(
+    async (lat: number, lng: number) => {
+      if (!pinMode) return;
+
+      if (pinMode.type === 'drop-new') {
+        setPinMode(null);
+        setUploadState({ open: true, initialFiles: [], presetCoord: { lat, lng } });
+        return;
+      }
+
+      if (pinMode.type === 'relocate') {
+        const target = photos.find((p) => p.id === pinMode.photoId);
+        setPinMode(null);
+        if (!target) return;
+        const placeName = await reverseGeocode(lat, lng);
+        const updated: PhotoItem = { ...target, lat, lng, placeName };
+        await savePhoto(updated);
+        setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        setPinsVisible(true);
+        pushToast(`已更新「${target.title}」位置至 ${placeName}`, 'success');
+        return;
+      }
+
+      if (pinMode.type === 'place-unpinned') {
+        const [currentId, ...rest] = pinMode.photoIds;
+        const target = photos.find((p) => p.id === currentId);
+        if (target) {
+          const placeName = await reverseGeocode(lat, lng);
+          const updated: PhotoItem = { ...target, lat, lng, placeName };
+          await savePhoto(updated);
+          setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+          setPinsVisible(true);
+          pushToast(`已标记「${target.title}」到 ${placeName}`, 'success');
+        }
+        if (rest.length > 0) {
+          setPinMode({ type: 'place-unpinned', photoIds: rest });
+        } else {
+          setPinMode(null);
+        }
+      }
+    },
+    [pinMode, photos, pushToast]
+  );
+
+  const handleSelectPlace = useCallback((place: PlaceSearchResult) => {
+    setActiveCluster(null);
+    mapRef.current?.flyTo(place.lat, place.lng, place.zoom ?? 13);
+  }, []);
+
+  const handleLocatePhotoOnMap = useCallback((photo: PhotoItem) => {
+    if (photo.lat === null || photo.lng === null) return;
+    setPinsVisible(true);
+    mapRef.current?.flyTo(photo.lat, photo.lng, 16);
+  }, []);
+
+  const handleRestoreDemo = useCallback(async () => {
+    const demos = generateDemoPhotos();
+    await savePhotos(demos);
+    const all = await getAllPhotos();
+    setPhotos(all);
+    setPinsVisible(true);
+    setOnlyFavorites(false);
+    setActiveCluster(null);
+    mapRef.current?.fitToPhotos(all);
+    pushToast('已加载 18 张演示足迹照片', 'success');
+  }, [pushToast]);
+
+  const handleClearAll = useCallback(async () => {
+    await clearAllPhotos();
+    await setMeta('demoInitialized', true);
+    setPhotos([]);
+    setActiveCluster(null);
+    setLightboxPhotoId(null);
+    pushToast('已清空全部照片，随时可拍照、上传或重新加载演示', 'info');
+  }, [pushToast]);
+
+  // Global drag-and-drop image upload onto the map
+  useEffect(() => {
+    let dragCounter = 0;
+    const onDragEnter = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes('Files')) {
+        dragCounter++;
+        setWindowDragOver(true);
+      }
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    const onDragLeave = () => {
+      dragCounter = Math.max(0, dragCounter - 1);
+      if (dragCounter === 0) setWindowDragOver(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounter = 0;
+      setWindowDragOver(false);
+      const files = Array.from(e.dataTransfer?.files ?? []).filter((f) =>
+        f.type.startsWith('image/')
+      );
+      if (files.length > 0) {
+        setUploadState({ open: true, initialFiles: files, presetCoord: null });
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
+
+  // Compute current Pin Mode helper banner text
+  const pinBannerText = useMemo(() => {
+    if (!pinMode) return null;
+    if (pinMode.type === 'drop-new') {
+      return '选点模式：点击地图任意位置上传并标记照片';
+    }
+    if (pinMode.type === 'relocate') {
+      return `点击地图任意位置重新标记「${pinMode.photoTitle}」`;
+    }
+    if (pinMode.type === 'place-unpinned') {
+      const current = photos.find((p) => p.id === pinMode.photoIds[0]);
+      return `点击地图标记「${current?.title || '照片'}」（待标记 ${pinMode.photoIds.length} 张）`;
+    }
+    return null;
+  }, [pinMode, photos]);
+
+  return (
+    <main className="relative h-full w-full overflow-hidden">
+      {/* Full-Bleed Interactive Apple Photos Map */}
+      <PhotoMap
+        ref={mapRef}
+        photos={displayedPhotos}
+        mapStyle={mapStyle}
+        clusterDensity={clusterDensity}
+        pinsVisible={pinsVisible}
+        dragRelocateEnabled={dragRelocateEnabled}
+        selectedPhotoId={lightboxPhotoId}
+        userLocation={userLocation}
+        pinMode={pinMode}
+        onSelectPhoto={(photo) => setLightboxPhotoId(photo.id)}
+        onSelectCluster={(clusterPhotos, title) => {
+          setActiveCluster({ photos: clusterPhotos, title });
+          setDrawerState((prev) => (prev === 'collapsed' ? 'peek' : prev));
+        }}
+        onViewportPhotosChange={setViewportPhotos}
+        onMapClickForPin={handleMapClickForPin}
+        onPhotoRelocated={handlePhotoRelocated}
+      />
+
+      {/* Top Glass Header: Search, Map Style, Hide/Fold Controls */}
+      <TopBar
+        photos={photos}
+        unpinnedCount={unpinnedPhotos.length}
+        mapStyle={mapStyle}
+        onMapStyleChange={setMapStyle}
+        clusterDensity={clusterDensity}
+        onClusterDensityChange={(d) => {
+          setClusterDensity(d);
+          pushToast(
+            d === 'compact'
+              ? '已切换为紧凑折叠：邻近照片更多合并隐藏'
+              : d === 'expanded'
+              ? '已切换为宽松展开：尽量展示单张照片'
+              : '已恢复苹果相册标准聚合',
+            'info'
+          );
+        }}
+        pinsVisible={pinsVisible}
+        onTogglePinsVisible={() => {
+          setPinsVisible((v) => {
+            pushToast(v ? '已折叠隐藏地图上的全部照片标记' : '已重新显示地图照片标记', 'info');
+            return !v;
+          });
+        }}
+        onlyFavorites={onlyFavorites}
+        onToggleOnlyFavorites={() => setOnlyFavorites((v) => !v)}
+        onSelectPlace={handleSelectPlace}
+        onSelectPhoto={(photo) => {
+          if (photo.lat !== null && photo.lng !== null) {
+            handleLocatePhotoOnMap(photo);
+          }
+          setLightboxPhotoId(photo.id);
+        }}
+        onStartPlaceUnpinned={() => {
+          if (unpinnedPhotos.length > 0) {
+            setPinMode({
+              type: 'place-unpinned',
+              photoIds: unpinnedPhotos.map((p) => p.id),
+            });
+          }
+        }}
+        onFitAllPhotos={() => mapRef.current?.fitToPhotos(displayedPhotos)}
+        onRestoreDemo={handleRestoreDemo}
+        onClearAll={handleClearAll}
+      />
+
+      {/* Floating Active Mode Banner (Pin Drop / Drag Relocate) */}
+      {(pinBannerText || dragRelocateEnabled) && (
+        <div className="pointer-events-none fixed left-1/2 top-[72px] z-[920] flex -translate-x-1/2 flex-col items-center gap-2 px-4 sm:top-20">
+          {pinBannerText && (
+            <div className="pointer-events-auto animate-scale-in flex items-center gap-2.5 rounded-full bg-[#007aff] py-2 pl-4 pr-2.5 text-[13px] font-medium text-white shadow-xl">
+              <MapPin className="h-4 w-4 shrink-0 animate-bounce" />
+              <span>{pinBannerText}</span>
+              <button
+                type="button"
+                onClick={() => setPinMode(null)}
+                className="ml-1 flex items-center gap-0.5 rounded-full bg-white/20 px-2.5 py-0.5 text-[12px] transition hover:bg-white/30"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>取消</span>
+              </button>
+            </div>
+          )}
+
+          {dragRelocateEnabled && !pinMode && (
+            <div className="pointer-events-auto animate-scale-in flex items-center gap-2.5 rounded-full bg-amber-500 py-2 pl-4 pr-2.5 text-[13px] font-medium text-white shadow-xl">
+              <Move className="h-4 w-4 shrink-0" />
+              <span>拖拽调整模式：放大后按住任意单张照片拖动即可修改位置</span>
+              <button
+                type="button"
+                onClick={() => setDragRelocateEnabled(false)}
+                className="ml-1 rounded-full bg-white/20 px-2.5 py-0.5 text-[12px] transition hover:bg-white/30"
+              >
+                完成
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Right Floating Apple Maps Controls */}
+      <FloatingActions
+        mapStyle={mapStyle}
+        locating={locating}
+        hasUserLocation={Boolean(userLocation)}
+        pinDropActive={pinMode?.type === 'drop-new'}
+        dragRelocateEnabled={dragRelocateEnabled}
+        onLocate={handleLocateMe}
+        onOpenCamera={() => {
+          setPinMode(null);
+          setCameraOpen(true);
+        }}
+        onOpenUpload={() => {
+          setPinMode(null);
+          setUploadState({ open: true, initialFiles: [], presetCoord: null });
+        }}
+        onTogglePinDrop={() => {
+          setDragRelocateEnabled(false);
+          setPinMode((prev) => (prev?.type === 'drop-new' ? null : { type: 'drop-new' }));
+        }}
+        onToggleDragRelocate={() => {
+          setPinMode(null);
+          setDragRelocateEnabled((v) => {
+            if (!v) {
+              setClusterDensity('expanded');
+              pushToast('已开启拖拽调整，单张照片卡片可直接拖动改位置', 'info');
+            }
+            return !v;
+          });
+        }}
+        onZoomIn={() => mapRef.current?.zoomIn()}
+        onZoomOut={() => mapRef.current?.zoomOut()}
+        onFitAll={() => mapRef.current?.fitToPhotos(displayedPhotos)}
+      />
+
+      {/* Collapsible Bottom Apple Photos Sheet / Pill */}
+      {loaded && (
+        <ClusterDrawer
+          drawerState={drawerState}
+          onDrawerStateChange={setDrawerState}
+          title={drawerTitle}
+          isClusterFiltered={Boolean(activeCluster)}
+          onClearClusterFilter={() => setActiveCluster(null)}
+          photos={drawerPhotos}
+          mapStyle={mapStyle}
+          selectedPhotoId={lightboxPhotoId}
+          onSelectPhoto={(photo) => setLightboxPhotoId(photo.id)}
+          onLocatePhoto={handleLocatePhotoOnMap}
+        />
+      )}
+
+      {/* iOS Camera Modal */}
+      <CameraModal
+        open={cameraOpen}
+        userLocation={userLocation}
+        mapCenter={mapRef.current?.getCenter() ?? { lat: 31.2304, lng: 121.4737 }}
+        onClose={() => setCameraOpen(false)}
+        onRequestLocate={handleLocateMe}
+        onSavePhoto={handleSaveCameraPhoto}
+      />
+
+      {/* Multi-Photo Upload & EXIF GPS Modal */}
+      <UploadModal
+        open={uploadState.open}
+        initialFiles={uploadState.initialFiles}
+        presetCoord={uploadState.presetCoord}
+        userLocation={userLocation}
+        mapCenter={mapRef.current?.getCenter() ?? { lat: 31.2304, lng: 121.4737 }}
+        onClose={() => setUploadState({ open: false, initialFiles: [], presetCoord: null })}
+        onImportPhotos={handleImportPhotos}
+      />
+
+      {/* Full-Screen Apple Photos Lightbox */}
+      <PhotoLightbox
+        photo={activeLightboxPhoto}
+        photos={lightboxList}
+        onClose={() => setLightboxPhotoId(null)}
+        onSelectPhoto={(p) => setLightboxPhotoId(p.id)}
+        onUpdatePhoto={handleUpdatePhoto}
+        onDeletePhoto={handleDeletePhoto}
+        onRelocatePhoto={(p) => {
+          setLightboxPhotoId(null);
+          setDragRelocateEnabled(false);
+          setPinMode({ type: 'relocate', photoId: p.id, photoTitle: p.title });
+        }}
+        onLocateOnMap={handleLocatePhotoOnMap}
+      />
+
+      {/* Window Drag & Drop Overlay */}
+      {windowDragOver && (
+        <div className="pointer-events-none fixed inset-0 z-[1400] flex items-center justify-center bg-[#007aff]/20 p-6 backdrop-blur-md">
+          <div className="apple-glass animate-scale-in flex flex-col items-center gap-3 rounded-[32px] px-10 py-8 text-center text-[#1c1c1e]">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#007aff] text-white shadow-lg">
+              <Upload className="h-8 w-8" />
+            </div>
+            <div className="text-[18px] font-semibold">松开鼠标上传照片到地图</div>
+            <div className="text-[13px] text-[#3c3c43]/75">
+              支持自动识别 EXIF GPS 位置与多张批量标记
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Apple Pill Toasts */}
+      <ToastStack toasts={toasts} />
+    </main>
+  );
+}

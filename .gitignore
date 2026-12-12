@@ -1,0 +1,12 @@
+.vercel
+.cursor
+node_modules
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+code.json
+docs
+dist
+*.tsbuildinfo
