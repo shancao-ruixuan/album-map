@@ -3,6 +3,7 @@ import { MapPin, Move, Upload, X } from 'lucide-react';
 import type {
   ClusterDensity,
   MapStyleId,
+  PhotoDraft,
   PhotoItem,
   PinMode,
   PlaceSearchResult,
@@ -17,6 +18,7 @@ import {
   savePhoto,
   savePhotos,
   setMeta,
+  toPhotoItem,
 } from './utils/db';
 import { generateDemoPhotos } from './utils/demoPhotos';
 import { reverseGeocode } from './utils/geocode';
@@ -85,9 +87,10 @@ export default function App() {
       if (cancelled) return;
 
       if (existing.length === 0 && !initialized) {
-        const demos = generateDemoPhotos();
-        await savePhotos(demos);
+        const demoDrafts = generateDemoPhotos();
+        await savePhotos(demoDrafts);
         await setMeta('demoInitialized', true);
+        const demos = demoDrafts.map(toPhotoItem);
         if (!cancelled) {
           setPhotos(demos);
           setLoaded(true);
@@ -189,8 +192,9 @@ export default function App() {
 
   // Save camera photo
   const handleSaveCameraPhoto = useCallback(
-    async (photo: PhotoItem, needManualPin: boolean) => {
-      await savePhoto(photo);
+    async (draft: PhotoDraft, needManualPin: boolean) => {
+      await savePhoto(draft);
+      const photo = toPhotoItem(draft);
       setPhotos((prev) => [photo, ...prev]);
 
       if (needManualPin) {
@@ -207,8 +211,9 @@ export default function App() {
 
   // Import uploaded photos
   const handleImportPhotos = useCallback(
-    async (newPhotos: PhotoItem[], unpinnedIds: string[]) => {
-      await savePhotos(newPhotos);
+    async (drafts: PhotoDraft[], unpinnedIds: string[]) => {
+      await savePhotos(drafts);
+      const newPhotos = drafts.map(toPhotoItem);
       setPhotos((prev) => [...newPhotos, ...prev]);
       setPinsVisible(true);
 

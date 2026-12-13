@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { PhotoItem } from '../types/photo';
 import { formatCoords, formatDateTime } from '../utils/imageUtils';
+import { usePhotoImage } from '../utils/usePhotoImage';
 
 interface PhotoLightboxProps {
   photo: PhotoItem | null;
@@ -43,6 +44,8 @@ export function PhotoLightbox({
   const [titleDraft, setTitleDraft] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
   const [zoomed, setZoomed] = useState(false);
+  // 大图按需从 IndexedDB 读取；读取完成前先用缩略图占位
+  const { url: fullImageUrl, loading: imageLoading } = usePhotoImage(photo?.id ?? null);
 
   useEffect(() => {
     if (photo) {
@@ -81,8 +84,9 @@ export function PhotoLightbox({
   };
 
   const handleDownload = () => {
+    if (!fullImageUrl) return;
     const a = document.createElement('a');
-    a.href = photo.imageUrl;
+    a.href = fullImageUrl;
     a.download = `${photo.title || 'photo'}.jpg`;
     a.click();
   };
@@ -136,8 +140,9 @@ export function PhotoLightbox({
           <button
             type="button"
             onClick={handleDownload}
+            disabled={!fullImageUrl}
             title="下载原图"
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white/85 transition hover:bg-white/20"
+            className="flex disabled:opacity-40 h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white/85 transition hover:bg-white/20"
           >
             <Download className="h-4 w-4" />
           </button>
@@ -173,11 +178,11 @@ export function PhotoLightbox({
           onClick={() => setZoomed((z) => !z)}
         >
           <img
-            src={photo.imageUrl}
+            src={fullImageUrl ?? photo.thumbnail}
             alt={photo.title}
             className={`max-h-full max-w-full rounded-xl object-contain shadow-2xl transition-transform duration-300 ${
               zoomed ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in'
-            }`}
+            } ${imageLoading ? 'opacity-90 blur-[2px]' : ''}`}
           />
 
           {hasPrev && (

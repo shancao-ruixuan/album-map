@@ -1,8 +1,10 @@
 import exifr from 'exifr';
+import { canvasToBlob } from './blob';
 
 export interface ProcessedImageResult {
   thumbnail: string;
-  imageUrl: string;
+  /** 最长边 ≤1920 的 JPEG 大图，存入 IndexedDB images 表 */
+  imageBlob: Blob;
   lat: number | null;
   lng: number | null;
   takenAt: number;
@@ -26,15 +28,14 @@ function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
   });
 }
 
-function resizeToDataUrl(
+function drawResized(
   img: HTMLImageElement,
   maxSize: number,
-  quality: number,
-  cropSquare = false
-): string {
+  cropSquare: boolean
+): HTMLCanvasElement | null {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
+  if (!ctx) return null;
 
   if (cropSquare) {
     const minSide = Math.min(img.naturalWidth, img.naturalHeight);
@@ -61,7 +62,26 @@ function resizeToDataUrl(
     ctx.drawImage(img, 0, 0, w, h);
   }
 
-  return canvas.toDataURL('image/jpeg', quality);
+  return canvas;
+}
+
+function resizeToDataUrl(
+  img: HTMLImageElement,
+  maxSize: number,
+  quality: number,
+  cropSquare = false
+): string {
+  return drawResized(img, maxSize, cropSquare)?.toDataURL('image/jpeg', quality) ?? '';
+}
+
+async function resizeToBlob(
+  img: HTMLImageElement,
+  maxSize: number,
+  quality: number
+): Promise<Blob> {
+  const canvas = drawResized(img, maxSize, false);
+  if (!canvas) throw new Error('无法创建 canvas');
+  return canvasToBlob(canvas, 'image/jpeg', quality);
 }
 
 export async function processImageFile(file: File | Blob): Promise<ProcessedImageResult> {
@@ -113,11 +133,11 @@ export async function processImageFile(file: File | Blob): Promise<ProcessedImag
 
   const img = await loadImageFromBlob(file);
   const thumbnail = resizeToDataUrl(img, 260, 0.82, true);
-  const imageUrl = resizeToDataUrl(img, 1920, 0.88, false);
+  const imageBlob = await resizeToBlob(img, 1920, 0.88);
 
   return {
     thumbnail,
-    imageUrl,
+    imageBlob,
     lat,
     lng,
     takenAt,
@@ -126,11 +146,11 @@ export async function processImageFile(file: File | Blob): Promise<ProcessedImag
   };
 }
 
-export function processCanvasCapture(canvas: HTMLCanvasElement): {
+export async function processCanvasCapture(canvas: HTMLCanvasElement): Promise<{
   thumbnail: string;
-  imageUrl: string;
-} {
-  const imageUrl = canvas.toDataURL('image/jpeg', 0.9);
+  imageBlob: Blob;
+}> {
+  const imageBlob = await canvasToBlob(canvas, 'image/jpeg', 0.9);
 
   // Create square thumbnail
   const minSide = Math.min(canvas.width, canvas.height);
@@ -145,7 +165,7 @@ export function processCanvasCapture(canvas: HTMLCanvasElement): {
     tctx.drawImage(canvas, sx, sy, minSide, minSide, 0, 0, size, size);
   }
   const thumbnail = thumbCanvas.toDataURL('image/jpeg', 0.84);
-  return { thumbnail, imageUrl };
+  return { thumbnail, imageBlob };
 }
 
 export function createId(): string {

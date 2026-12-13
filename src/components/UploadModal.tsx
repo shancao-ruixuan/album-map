@@ -8,7 +8,7 @@ import {
   Trash2,
   Sparkles,
 } from 'lucide-react';
-import type { PhotoItem, UserLocation } from '../types/photo';
+import type { PhotoDraft, UserLocation } from '../types/photo';
 import {
   createId,
   formatCoords,
@@ -22,7 +22,7 @@ interface DraftPhoto {
   title: string;
   note: string;
   thumbnail: string;
-  imageUrl: string;
+  imageBlob: Blob;
   lat: number | null;
   lng: number | null;
   takenAt: number;
@@ -39,7 +39,7 @@ interface UploadModalProps {
   userLocation: UserLocation | null;
   mapCenter: { lat: number; lng: number };
   onClose: () => void;
-  onImportPhotos: (photos: PhotoItem[], unpinnedIds: string[]) => void;
+  onImportPhotos: (photos: PhotoDraft[], unpinnedIds: string[]) => void;
 }
 
 export function UploadModal({
@@ -74,7 +74,7 @@ export function UploadModal({
           title: file.name.replace(/\.[^.]+$/, '') || '未命名照片',
           note: '',
           thumbnail: res.thumbnail,
-          imageUrl: res.imageUrl,
+          imageBlob: res.imageBlob,
           lat: res.lat,
           lng: res.lng,
           takenAt: res.takenAt,
@@ -109,7 +109,7 @@ export function UploadModal({
     if (drafts.length === 0 || saving) return;
     setSaving(true);
 
-    const results: PhotoItem[] = [];
+    const results: PhotoDraft[] = [];
     const unpinnedIds: string[] = [];
 
     for (let i = 0; i < drafts.length; i++) {
@@ -147,7 +147,7 @@ export function UploadModal({
         title: d.title.trim() || '未命名照片',
         note: d.note.trim() || undefined,
         thumbnail: d.thumbnail,
-        imageUrl: d.imageUrl,
+        imageBlob: d.imageBlob,
         lat,
         lng,
         placeName,

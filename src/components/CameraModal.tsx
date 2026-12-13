@@ -10,7 +10,7 @@ import {
   Upload,
   AlertCircle,
 } from 'lucide-react';
-import type { PhotoItem, UserLocation } from '../types/photo';
+import type { PhotoDraft, UserLocation } from '../types/photo';
 import {
   createId,
   formatCoords,
@@ -25,7 +25,7 @@ interface CameraModalProps {
   mapCenter: { lat: number; lng: number };
   onClose: () => void;
   onRequestLocate: () => void;
-  onSavePhoto: (photo: PhotoItem, needManualPin: boolean) => void;
+  onSavePhoto: (photo: PhotoDraft, needManualPin: boolean) => void;
 }
 
 type LocationTarget = 'gps' | 'center' | 'manual';
@@ -50,8 +50,10 @@ export function CameraModal({
 
   const [captured, setCaptured] = useState<{
     thumbnail: string;
-    imageUrl: string;
+    imageBlob: Blob;
   } | null>(null);
+  // 预览用的 object URL，随 captured 变化创建/释放
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [note, setNote] = useState('');
   const [locTarget, setLocTarget] = useState<LocationTarget>(userLocation ? 'gps' : 'center');
@@ -115,9 +117,19 @@ export function CameraModal({
     }
   }, [open, userLocation]);
 
+  useEffect(() => {
+    if (!captured) {
+      setPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(captured.imageBlob);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [captured]);
+
   if (!open) return null;
 
-  const handleSnap = () => {
+  const handleSnap = async () => {
     const video = videoRef.current;
     if (!video || !cameraReady) return;
 
@@ -136,7 +148,7 @@ export function CameraModal({
     }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-    const result = processCanvasCapture(canvas);
+    const result = await processCanvasCapture(canvas);
     stopStream();
     setCaptured(result);
     const now = new Date();
@@ -153,7 +165,7 @@ export function CameraModal({
     if (!file) return;
     const processed = await processImageFile(file);
     stopStream();
-    setCaptured({ thumbnail: processed.thumbnail, imageUrl: processed.imageUrl });
+    setCaptured({ thumbnail: processed.thumbnail, imageBlob: processed.imageBlob });
     setTitle(file.name.replace(/\.[^.]+$/, '') || '相机拍摄');
   };
 
@@ -177,12 +189,12 @@ export function CameraModal({
     }
 
     const now = Date.now();
-    const photo: PhotoItem = {
+    const photo: PhotoDraft = {
       id: createId(),
       title: title.trim() || '现场拍摄',
       note: note.trim() || undefined,
       thumbnail: captured.thumbnail,
-      imageUrl: captured.imageUrl,
+      imageBlob: captured.imageBlob,
       lat,
       lng,
       placeName,
@@ -363,7 +375,7 @@ export function CameraModal({
           <div className="apple-scroll flex flex-col gap-4 overflow-y-auto p-4 sm:p-5">
             <div className="overflow-hidden rounded-2xl bg-black">
               <img
-                src={captured.imageUrl}
+                src={previewUrl ?? captured.thumbnail}
                 alt="已拍摄照片"
                 className="max-h-[38vh] w-full object-contain"
               />

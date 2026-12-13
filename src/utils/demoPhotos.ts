@@ -1,4 +1,5 @@
-import type { PhotoItem } from '../types/photo';
+import type { PhotoDraft } from '../types/photo';
+import { dataUrlToBlob } from './blob';
 
 interface SceneSpec {
   id: string;
@@ -727,7 +728,7 @@ function renderSceneToCanvas(spec: SceneSpec, width: number, height: number): st
   return canvas.toDataURL('image/jpeg', 0.88);
 }
 
-export function generateDemoPhotos(): PhotoItem[] {
+export function generateDemoPhotos(): PhotoDraft[] {
   const now = Date.now();
   return DEMO_SPECS.map((spec) => {
     const takenAt = now - spec.daysAgo * 24 * 60 * 60 * 1000 - Math.floor(Math.random() * 3600000);
@@ -745,7 +746,7 @@ export function generateDemoPhotos(): PhotoItem[] {
       hasExifGps: true,
       isFavorite: spec.isFavorite,
       thumbnail: renderSceneToCanvas(spec, 260, 260),
-      imageUrl: renderSceneToCanvas(spec, 960, 720),
+      imageBlob: dataUrlToBlob(renderSceneToCanvas(spec, 960, 720)),
     };
   });
 }
