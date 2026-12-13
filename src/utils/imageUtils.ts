@@ -1,7 +1,46 @@
 import exifr from 'exifr';
 import { canvasToBlob } from './blob';
 
+/** 单张处理的分段耗时（毫秒），用于 ?debug=1 面板定位瓶颈 */
+export interface ImageTimings {
+  exifMs: number;
+  decodeMs: number;
+  drawMs: number;
+  encodeMs: number;
+  totalMs: number;
+  srcWidth: number;
+  srcHeight: number;
+  srcKB: number;
+  outKB: number;
+}
+
+/** 是否 iOS / iPadOS（含 iOS 上的 Chrome / Safari，它们都使用系统 WebKit） */
+export function isIOS(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iP(hone|ad|od)/.test(navigator.userAgent) ||
+    // iPadOS 13+ 的 UA 伪装成 Mac
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+/** 批处理默认并发：iOS 内存/CPU 紧张，降为 2；其它设备 3 */
+export function defaultConcurrency(): number {
+  return isIOS() ? 2 : 3;
+}
+
+/** 是否开启调试面板（URL 带 ?debug=1） */
+export function isDebugMode(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('debug') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export interface ProcessedImageResult {
+  /** 分段耗时 */
+  timings: ImageTimings;
   thumbnail: string;
   /** 最长边 ≤1920 的 JPEG 大图，存入 IndexedDB images 表 */
   imageBlob: Blob;
@@ -97,16 +136,21 @@ function squareThumbnail(src: HTMLCanvasElement, size: number, quality: number):
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(src, sx, sy, minSide, minSide, 0, 0, out, out);
-  return canvas.toDataURL('image/jpeg', quality);
+  const url = canvas.toDataURL('image/jpeg', quality);
+  canvas.width = 0;
+  canvas.height = 0;
+  return url;
 }
 
 export async function processImageFile(file: File | Blob): Promise<ProcessedImageResult> {
+  const tStart = performance.now();
   let lat: number | null = null;
   let lng: number | null = null;
   let takenAt = file instanceof File && file.lastModified ? file.lastModified : Date.now();
   let cameraModel: string | undefined;
   let hasExifGps = false;
 
+  const tExif0 = performance.now();
   try {
     const [gps, exif] = await Promise.all([
       exifr.gps(file).catch(() => null),
@@ -147,19 +191,44 @@ export async function processImageFile(file: File | Blob): Promise<ProcessedImag
     // EXIF parsing is optional; silently continue for screenshots/PNGs
   }
 
+  const exifMs = performance.now() - tExif0;
+
   // 只解码一次原图：先缩到 1920 → 编码大图；缩略图直接从 1920 画布裁剪（不再回读原图）
+  const tDecode0 = performance.now();
   const decoded = await decodeImage(file);
+  const decodeMs = performance.now() - tDecode0;
   let thumbnail: string;
   let imageBlob: Blob;
+  let drawMs = 0;
+  let encodeMs = 0;
   try {
+    const tDraw0 = performance.now();
     const big = drawFitted(decoded.source, decoded.width, decoded.height, 1920);
     thumbnail = squareThumbnail(big, 260, 0.82);
+    drawMs = performance.now() - tDraw0;
+
+    const tEnc0 = performance.now();
     imageBlob = await canvasToBlob(big, 'image/jpeg', 0.88);
+    encodeMs = performance.now() - tEnc0;
+    // iOS WebKit 不会及时回收 canvas 后备内存，显式清零尺寸让它立即释放
+    big.width = 0;
+    big.height = 0;
   } finally {
     decoded.release();
   }
 
   return {
+    timings: {
+      exifMs,
+      decodeMs,
+      drawMs,
+      encodeMs,
+      totalMs: performance.now() - tStart,
+      srcWidth: decoded.width,
+      srcHeight: decoded.height,
+      srcKB: file.size / 1024,
+      outKB: imageBlob.size / 1024,
+    },
     thumbnail,
     imageBlob,
     lat,
@@ -207,7 +276,7 @@ export async function processImagesConcurrently(
     isCancelled?: () => boolean;
   }
 ): Promise<BatchProgress> {
-  const { concurrency = 3, onItem, onProgress, onFail, isCancelled } = opts;
+  const { concurrency = defaultConcurrency(), onItem, onProgress, onFail, isCancelled } = opts;
   const progress: BatchProgress = { done: 0, total: files.length, failed: 0 };
   let next = 0;
   onProgress?.({ ...progress });

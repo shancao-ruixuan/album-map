@@ -14,8 +14,31 @@ import {
   formatCoords,
   formatShortDate,
   processImagesConcurrently,
+  defaultConcurrency,
+  isDebugMode,
+  isIOS,
   type BatchProgress,
+  type ImageTimings,
 } from '../utils/imageUtils';
+
+interface DebugRow {
+  name: string;
+  timings: ImageTimings;
+  /** 相对本批开始的完成时间 */
+  finishedAtMs: number;
+}
+
+interface DebugBatch {
+  startedAt: number;
+  /** 从系统选图器返回页面到 change 事件触发的间隔（iOS 系统转码/准备文件的耗时），无法判断时为 null */
+  pickerReturnLagMs: number | null;
+  firstItemMs: number | null;
+  totalMs: number | null;
+  total: number;
+  failed: number;
+  concurrency: number;
+  rows: DebugRow[];
+}
 
 interface DraftPhoto {
   tempId: string;
@@ -57,6 +80,25 @@ export function UploadModal({
   const [saving, setSaving] = useState(false);
   const [progress, setProgress] = useState<BatchProgress | null>(null);
   const [failedNames, setFailedNames] = useState<string[]>([]);
+  const debug = isDebugMode();
+  const [debugBatch, setDebugBatch] = useState<DebugBatch | null>(null);
+  const returnedAtRef = useRef<number>(0);
+
+  // 调试：记录页面从系统选图器返回（可见/获得焦点）的时间点
+  useEffect(() => {
+    if (!debug) return;
+    const mark = () => {
+      if (document.visibilityState === 'visible') returnedAtRef.current = performance.now();
+    };
+    document.addEventListener('visibilitychange', mark);
+    window.addEventListener('focus', mark);
+    window.addEventListener('pageshow', mark);
+    return () => {
+      document.removeEventListener('visibilitychange', mark);
+      window.removeEventListener('focus', mark);
+      window.removeEventListener('pageshow', mark);
+    };
+  }, [debug]);
   const [dragOver, setDragOver] = useState(false);
   const [fallbackMode, setFallbackMode] = useState<FallbackPlacement>(
     presetCoord ? 'preset' : 'manual'
@@ -74,11 +116,28 @@ export function UploadModal({
     if (arr.length === 0) return;
 
     const session = sessionRef.current;
+    // 先同步更新界面，用户点完「完成」回到页面就能立刻看到反馈
     setProcessing(true);
     setProgress({ done: 0, total: arr.length, failed: 0 });
 
-    await processImagesConcurrently(arr, {
-      concurrency: 3,
+    const batchStart = performance.now();
+    const concurrency = defaultConcurrency();
+    if (debug) {
+      const lag = returnedAtRef.current > 0 ? batchStart - returnedAtRef.current : null;
+      setDebugBatch({
+        startedAt: batchStart,
+        pickerReturnLagMs: lag !== null && lag < 15000 ? lag : null,
+        firstItemMs: null,
+        totalMs: null,
+        total: arr.length,
+        failed: 0,
+        concurrency,
+        rows: [],
+      });
+    }
+
+    const result = await processImagesConcurrently(arr, {
+      concurrency,
       isCancelled: () => sessionRef.current !== session,
       onItem: (file, res) => {
         const draft: DraftPhoto = {
@@ -95,6 +154,18 @@ export function UploadModal({
         };
         // 处理完一张就显示一张
         setDrafts((prev) => [...prev, draft]);
+        if (debug) {
+          const finishedAtMs = performance.now() - batchStart;
+          setDebugBatch((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  firstItemMs: prev.firstItemMs ?? finishedAtMs,
+                  rows: [...prev.rows, { name: file.name, timings: res.timings, finishedAtMs }],
+                }
+              : prev
+          );
+        }
       },
       onFail: (file) => setFailedNames((prev) => [...prev, file.name]),
       onProgress: (p) => {
@@ -102,6 +173,11 @@ export function UploadModal({
       },
     });
 
+    if (debug) {
+      setDebugBatch((prev) =>
+        prev ? { ...prev, totalMs: performance.now() - batchStart, failed: result.failed } : prev
+      );
+    }
     if (sessionRef.current === session) setProcessing(false);
   };
 
@@ -245,7 +321,9 @@ export function UploadModal({
             </div>
             <div className="text-[14px] font-medium">
               {processing && progress
-                ? `正在处理照片 ${progress.done} / ${progress.total}`
+                ? progress.done === 0
+                  ? `正在读取所选的 ${progress.total} 张照片…`
+                  : `正在处理照片 ${progress.done} / ${progress.total}`
                 : '点击选择照片，或将图片拖放到此处'}
             </div>
             {processing && progress && (
@@ -271,6 +349,8 @@ export function UploadModal({
               className="hidden"
             />
           </div>
+
+          {debug && debugBatch && <DebugPanel batch={debugBatch} />}
 
           {failedNames.length > 0 && (
             <div className="rounded-2xl bg-rose-500/10 px-3.5 py-2.5 text-[12px] text-rose-700">
@@ -460,6 +540,76 @@ export function UploadModal({
             </button>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+
+const fmt = (n: number | null | undefined, digits = 0) =>
+  n === null || n === undefined ? '-' : n.toFixed(digits);
+
+function avg(rows: DebugRow[], pick: (t: ImageTimings) => number): number {
+  if (rows.length === 0) return 0;
+  return rows.reduce((s, r) => s + pick(r.timings), 0) / rows.length;
+}
+
+/** ?debug=1 时显示：本批每个阶段的耗时，方便在手机上直接截图/复制发回来定位瓶颈 */
+function DebugPanel({ batch }: { batch: DebugBatch }) {
+  const rows = batch.rows;
+  const slowest = [...rows].sort((a, b) => b.timings.totalMs - a.timings.totalMs)[0];
+  const summary = {
+    ua: navigator.userAgent,
+    ios: isIOS(),
+    concurrency: batch.concurrency,
+    files: batch.total,
+    ok: rows.length,
+    failed: batch.failed,
+    pickerReturnLagMs: batch.pickerReturnLagMs === null ? null : Math.round(batch.pickerReturnLagMs),
+    firstItemMs: batch.firstItemMs === null ? null : Math.round(batch.firstItemMs),
+    totalMs: batch.totalMs === null ? null : Math.round(batch.totalMs),
+    avgMs: {
+      exif: Math.round(avg(rows, (t) => t.exifMs)),
+      decode: Math.round(avg(rows, (t) => t.decodeMs)),
+      draw: Math.round(avg(rows, (t) => t.drawMs)),
+      encode: Math.round(avg(rows, (t) => t.encodeMs)),
+      total: Math.round(avg(rows, (t) => t.totalMs)),
+    },
+    avgSrcKB: Math.round(avg(rows, (t) => t.srcKB)),
+    srcSize: rows[0] ? `${rows[0].timings.srcWidth}x${rows[0].timings.srcHeight}` : '-',
+    slowest: slowest
+      ? { name: slowest.name, totalMs: Math.round(slowest.timings.totalMs), decodeMs: Math.round(slowest.timings.decodeMs) }
+      : null,
+  };
+
+  const copy = () => {
+    const text = JSON.stringify(summary, null, 2);
+    void navigator.clipboard?.writeText(text).catch(() => {});
+  };
+
+  return (
+    <div className="rounded-2xl bg-black/80 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
+      <div className="mb-1 flex items-center justify-between">
+        <span className="font-semibold text-white">上传调试（?debug=1）</span>
+        <button type="button" onClick={copy} className="rounded bg-white/15 px-2 py-0.5 text-white">
+          复制
+        </button>
+      </div>
+      <div>
+        设备 {summary.ios ? 'iOS' : '非 iOS'} · 并发 {summary.concurrency} · 文件 {summary.ok}/{summary.files}
+        {summary.failed > 0 ? `（失败 ${summary.failed}）` : ''}
+      </div>
+      <div>
+        选图器返回→开始处理 {fmt(summary.pickerReturnLagMs)} ms · 首张出现 {fmt(summary.firstItemMs)} ms · 总计{' '}
+        {fmt(summary.totalMs)} ms
+      </div>
+      <div>
+        单张均耗时 {summary.avgMs.total} ms = EXIF {summary.avgMs.exif} + 解码 {summary.avgMs.decode} + 缩放{' '}
+        {summary.avgMs.draw} + 编码 {summary.avgMs.encode}
+      </div>
+      <div>
+        原图 {summary.srcSize} · 均 {summary.avgSrcKB} KB
+        {summary.slowest ? ` · 最慢 ${summary.slowest.name} ${summary.slowest.totalMs} ms` : ''}
       </div>
     </div>
   );
