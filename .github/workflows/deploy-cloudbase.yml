@@ -19,7 +19,25 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      CLOUDBASE_API_KEY: ${{ secrets.CLOUDBASE_API_KEY }}
+      CLOUDBASE_ENV_ID: ${{ secrets.CLOUDBASE_ENV_ID }}
+      VITE_TIANDITU_KEY: ${{ secrets.VITE_TIANDITU_KEY }}
+      SERVICE_NAME: ${{ vars.CLOUDBASE_SERVICE_NAME || 'apple-map-picture' }}
+      DEPLOY_PATH: ${{ vars.CLOUDBASE_DEPLOY_PATH || '/apple-map-picture' }}
     steps:
+      # 先检查密钥，缺了就直接说明缺哪个，不用等到登录失败才发现
+      - name: Check required secrets
+        run: |
+          missing=0
+          for name in CLOUDBASE_API_KEY CLOUDBASE_ENV_ID VITE_TIANDITU_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::缺少 GitHub Secret: $name（仓库 Settings → Secrets and variables → Actions）"
+              missing=1
+            fi
+          done
+          exit $missing
+
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
@@ -34,24 +52,26 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # 在 GitHub 上自己构建：天地图 Key 在构建时写入前端 JS，所以必须在这一步注入
+      # 天地图 Key 在构建时写入前端 JS，所以必须在这一步注入（见顶部 env）
       - name: Build
         run: pnpm build
-        env:
-          VITE_TIANDITU_KEY: ${{ secrets.VITE_TIANDITU_KEY }}
+
+      # @cloudbase/cli 的可执行命令叫 tcb，和包名不同，npx 找不到，所以先全局安装
+      - name: Install CloudBase CLI
+        run: npm install -g @cloudbase/cli && tcb --version
 
       # 环境级 API Key：权限只限于这一个 CloudBase 环境（比账号级密钥安全）
       - name: Login to CloudBase
-        run: npx --yes @cloudbase/cli login --cloudbase-api-key "${{ secrets.CLOUDBASE_API_KEY }}" -e "${{ secrets.CLOUDBASE_ENV_ID }}"
+        run: tcb login --cloudbase-api-key "$CLOUDBASE_API_KEY" -e "$CLOUDBASE_ENV_ID"
 
-      # 构建已经在上一步完成：这里跳过安装和构建，只上传 dist/ 并覆盖线上版本
+      # 构建已经在上面完成：这里跳过安装和构建，只上传 dist/ 并覆盖线上版本
       - name: Deploy dist to CloudBase hosting
-        run: >
-          npx --yes @cloudbase/cli app deploy "${{ vars.CLOUDBASE_SERVICE_NAME || 'apple-map-picture' }}"
-          --framework static
-          --install-command ""
-          --build-command ""
-          --output-dir ./dist
-          --deploy-path "${{ vars.CLOUDBASE_DEPLOY_PATH || '/apple-map-picture' }}"
-          -e "${{ secrets.CLOUDBASE_ENV_ID }}"
-          --force --yes
+        run: |
+          tcb app deploy "$SERVICE_NAME" \
+            --framework static \
+            --install-command "" \
+            --build-command "" \
+            --output-dir ./dist \
+            --deploy-path "$DEPLOY_PATH" \
+            -e "$CLOUDBASE_ENV_ID" \
+            --force --yes
