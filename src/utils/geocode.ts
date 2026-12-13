@@ -128,7 +128,8 @@ const LOCAL_PLACES: PlaceSearchResult[] = [
   { name: '旧金山 · 金门大桥', displayName: '美国加州旧金山金门大桥', lat: 37.8199, lng: -122.4783, zoom: 13 },
 ];
 
-export async function reverseGeocode(lat: number, lng: number): Promise<string> {
+/** 逆地理编码：成功返回地名，所有来源都失败返回 null（失败结果不缓存，可稍后重试） */
+export async function reverseGeocodeStrict(lat: number, lng: number): Promise<string | null> {
   const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
   const cached = reverseCache.get(key);
   if (cached) return cached;
@@ -179,11 +180,17 @@ export async function reverseGeocode(lat: number, lng: number): Promise<string> 
       return data.name.trim();
     }
   } catch {
-    // Fallback to nearest local landmark if very close, otherwise coordinates
+    // 网络失败：交给调用方决定如何兜底
   }
 
+  return null;
+}
+
+export async function reverseGeocode(lat: number, lng: number): Promise<string> {
+  const name = await reverseGeocodeStrict(lat, lng);
+  if (name) return name;
   const fallback = formatCoords(lat, lng);
-  reverseCache.set(key, fallback);
+  reverseCache.set(`${lat.toFixed(3)},${lng.toFixed(3)}`, fallback);
   return fallback;
 }
 

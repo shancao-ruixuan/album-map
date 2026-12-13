@@ -21,6 +21,7 @@ import {
   toPhotoItem,
 } from './utils/db';
 import { generateDemoPhotos } from './utils/demoPhotos';
+import { enqueuePlaceNames } from './utils/placeNameQueue';
 import { reverseGeocode } from './utils/geocode';
 import { createId } from './utils/imageUtils';
 import { PhotoMap, type PhotoMapHandle } from './components/PhotoMap';
@@ -36,7 +37,12 @@ export default function App() {
   const mapRef = useRef<PhotoMapHandle | null>(null);
 
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  // 始终指向最新的 photos，供后台任务（地名补全）读取，避免闭包过期
+  const photosRef = useRef<PhotoItem[]>([]);
   const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
 
   // Map & visual states
   const [mapStyle, setMapStyle] = useState<MapStyleId>('apple');
@@ -209,18 +215,48 @@ export default function App() {
     [pushToast]
   );
 
+  // 后台补全地名：只依赖 ref，回调引用稳定
+  const startPlaceNameBackfill = useCallback((items: PhotoItem[]) => {
+    const tasks = items
+      .filter((p) => p.lat !== null && p.lng !== null && !p.placeName)
+      .map((p) => ({ id: p.id, lat: p.lat as number, lng: p.lng as number }));
+    if (tasks.length === 0) return;
+
+    enqueuePlaceNames(tasks, {
+      isNeeded: (id) => {
+        const p = photosRef.current.find((x) => x.id === id);
+        return !!p && p.lat !== null && p.lng !== null && !p.placeName;
+      },
+      onResolved: async (id, placeName) => {
+        const target = photosRef.current.find((x) => x.id === id);
+        if (!target || target.placeName) return;
+        const updated: PhotoItem = { ...target, placeName };
+        photosRef.current = photosRef.current.map((x) => (x.id === id ? updated : x));
+        setPhotos((prev) => prev.map((x) => (x.id === id && !x.placeName ? { ...x, placeName } : x)));
+        await savePhoto(updated);
+      },
+    });
+  }, []);
+
+  // 页面加载后，补全历史上缺少地名的照片（例如上次后台补全未完成就关闭了页面）
+  useEffect(() => {
+    if (loaded) startPlaceNameBackfill(photosRef.current);
+  }, [loaded, startPlaceNameBackfill]);
+
   // Import uploaded photos
   const handleImportPhotos = useCallback(
     async (drafts: PhotoDraft[], unpinnedIds: string[]) => {
       await savePhotos(drafts);
       const newPhotos = drafts.map(toPhotoItem);
+      photosRef.current = [...newPhotos, ...photosRef.current];
       setPhotos((prev) => [...newPhotos, ...prev]);
       setPinsVisible(true);
+      startPlaceNameBackfill(newPhotos);
 
       const pinned = newPhotos.filter((p) => p.lat !== null && p.lng !== null);
       if (pinned.length > 0 && unpinnedIds.length === 0) {
         mapRef.current?.fitToPhotos(pinned);
-        pushToast(`成功添加 ${newPhotos.length} 张照片到地图`, 'success');
+        pushToast(`成功添加 ${newPhotos.length} 张照片到地图，地名将在后台补全`, 'success');
       } else if (unpinnedIds.length > 0) {
         setPinMode({ type: 'place-unpinned', photoIds: unpinnedIds });
         pushToast(
@@ -229,7 +265,7 @@ export default function App() {
         );
       }
     },
-    [pushToast]
+    [pushToast, startPlaceNameBackfill]
   );
 
   // Update photo metadata or location

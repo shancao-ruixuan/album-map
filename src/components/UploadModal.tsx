@@ -13,9 +13,9 @@ import {
   createId,
   formatCoords,
   formatShortDate,
-  processImageFile,
+  processImagesConcurrently,
+  type BatchProgress,
 } from '../utils/imageUtils';
-import { reverseGeocode } from '../utils/geocode';
 
 interface DraftPhoto {
   tempId: string;
@@ -39,7 +39,7 @@ interface UploadModalProps {
   userLocation: UserLocation | null;
   mapCenter: { lat: number; lng: number };
   onClose: () => void;
-  onImportPhotos: (photos: PhotoDraft[], unpinnedIds: string[]) => void;
+  onImportPhotos: (photos: PhotoDraft[], unpinnedIds: string[]) => Promise<void> | void;
 }
 
 export function UploadModal({
@@ -55,21 +55,33 @@ export function UploadModal({
   const [drafts, setDrafts] = useState<DraftPhoto[]>([]);
   const [processing, setProcessing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [progress, setProgress] = useState<BatchProgress | null>(null);
+  const [failedNames, setFailedNames] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [fallbackMode, setFallbackMode] = useState<FallbackPlacement>(
     presetCoord ? 'preset' : 'manual'
   );
 
+  // 每次打开/关闭都会递增，用来丢弃已关闭弹窗里仍在进行的处理结果
+  const sessionRef = useRef(0);
+  const savingRef = useRef(false);
+
   const handleFiles = async (files: FileList | File[]) => {
-    const arr = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    const all = Array.from(files);
+    const arr = all.filter((f) => f.type.startsWith('image/'));
+    const notImages = all.filter((f) => !f.type.startsWith('image/')).map((f) => f.name);
+    if (notImages.length > 0) setFailedNames((prev) => [...prev, ...notImages]);
     if (arr.length === 0) return;
 
+    const session = sessionRef.current;
     setProcessing(true);
-    const nextDrafts: DraftPhoto[] = [];
-    for (const file of arr) {
-      try {
-        const res = await processImageFile(file);
-        nextDrafts.push({
+    setProgress({ done: 0, total: arr.length, failed: 0 });
+
+    await processImagesConcurrently(arr, {
+      concurrency: 3,
+      isCancelled: () => sessionRef.current !== session,
+      onItem: (file, res) => {
+        const draft: DraftPhoto = {
           tempId: createId(),
           title: file.name.replace(/\.[^.]+$/, '') || '未命名照片',
           note: '',
@@ -80,18 +92,26 @@ export function UploadModal({
           takenAt: res.takenAt,
           cameraModel: res.cameraModel,
           hasExifGps: res.hasExifGps,
-        });
-      } catch {
-        // skip unreadable image
-      }
-    }
-    setDrafts((prev) => [...prev, ...nextDrafts]);
-    setProcessing(false);
+        };
+        // 处理完一张就显示一张
+        setDrafts((prev) => [...prev, draft]);
+      },
+      onFail: (file) => setFailedNames((prev) => [...prev, file.name]),
+      onProgress: (p) => {
+        if (sessionRef.current === session) setProgress(p);
+      },
+    });
+
+    if (sessionRef.current === session) setProcessing(false);
   };
 
   useEffect(() => {
+    sessionRef.current++;
     if (open) {
       setDrafts([]);
+      setFailedNames([]);
+      setProgress(null);
+      setProcessing(false);
       setFallbackMode(presetCoord ? 'preset' : userLocation ? 'gps' : 'manual');
       if (initialFiles.length > 0) {
         handleFiles(initialFiles);
@@ -105,8 +125,15 @@ export function UploadModal({
   const missingGpsCount = drafts.filter((d) => d.lat === null || d.lng === null).length;
   const exifGpsCount = drafts.length - missingGpsCount;
 
+  const handleClose = () => {
+    // 保存过程中不允许关闭，避免用户误以为取消而重复操作
+    if (savingRef.current) return;
+    onClose();
+  };
+
   const handleImport = async () => {
-    if (drafts.length === 0 || saving) return;
+    if (drafts.length === 0 || savingRef.current || processing) return;
+    savingRef.current = true;
     setSaving(true);
 
     const results: PhotoDraft[] = [];
@@ -135,12 +162,7 @@ export function UploadModal({
       }
 
       const id = createId();
-      let placeName: string | undefined;
-      if (lat !== null && lng !== null) {
-        placeName = await reverseGeocode(lat, lng);
-      } else {
-        unpinnedIds.push(id);
-      }
+      if (lat === null || lng === null) unpinnedIds.push(id);
 
       results.push({
         id,
@@ -150,7 +172,8 @@ export function UploadModal({
         imageBlob: d.imageBlob,
         lat,
         lng,
-        placeName,
+        // 地名不在这里同步解析：保存后由 App 在后台补全（见 placeNameQueue）
+        placeName: undefined,
         takenAt: d.takenAt,
         createdAt: Date.now(),
         source: 'upload',
@@ -159,8 +182,12 @@ export function UploadModal({
       });
     }
 
-    setSaving(false);
-    onImportPhotos(results, unpinnedIds);
+    try {
+      await onImportPhotos(results, unpinnedIds);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
     onClose();
   };
 
@@ -179,8 +206,9 @@ export function UploadModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-black/[0.06] transition hover:bg-black/[0.12]"
+            onClick={handleClose}
+            disabled={saving}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-black/[0.06] transition hover:bg-black/[0.12] disabled:opacity-40"
             aria-label="关闭上传弹窗"
           >
             <X className="h-4 w-4" />
@@ -216,8 +244,18 @@ export function UploadModal({
               )}
             </div>
             <div className="text-[14px] font-medium">
-              {processing ? '正在解析照片与 EXIF 位置信息...' : '点击选择照片，或将图片拖放到此处'}
+              {processing && progress
+                ? `正在处理照片 ${progress.done} / ${progress.total}`
+                : '点击选择照片，或将图片拖放到此处'}
             </div>
+            {processing && progress && (
+              <div className="h-1.5 w-48 overflow-hidden rounded-full bg-black/10">
+                <div
+                  className="h-full rounded-full bg-[#007aff] transition-[width] duration-200"
+                  style={{ width: `${Math.round((progress.done / Math.max(1, progress.total)) * 100)}%` }}
+                />
+              </div>
+            )}
             <div className="text-[12px] text-[#3c3c43]/60">
               支持 JPG / PNG / WebP / HEIC 等格式，可一次选择多张
             </div>
@@ -233,6 +271,17 @@ export function UploadModal({
               className="hidden"
             />
           </div>
+
+          {failedNames.length > 0 && (
+            <div className="rounded-2xl bg-rose-500/10 px-3.5 py-2.5 text-[12px] text-rose-700">
+              有 {failedNames.length} 个文件无法读取，已跳过
+              <span className="opacity-80">
+                （可能是当前浏览器不支持的格式，如 HEIC，请改用 Safari 或先转为 JPG）：
+                {failedNames.slice(0, 3).join('、')}
+                {failedNames.length > 3 ? ' 等' : ''}
+              </span>
+            </div>
+          )}
 
           {/* Summary Pills */}
           {drafts.length > 0 && (
@@ -388,8 +437,9 @@ export function UploadModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-full bg-black/[0.06] px-4 py-2 text-[13px] font-medium transition hover:bg-black/[0.12]"
+              onClick={handleClose}
+              disabled={saving}
+              className="rounded-full bg-black/[0.06] px-4 py-2 text-[13px] font-medium transition hover:bg-black/[0.12] disabled:opacity-40"
             >
               取消
             </button>
@@ -402,8 +452,10 @@ export function UploadModal({
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}
               <span>
                 {saving
-                  ? '正在解析地名并保存...'
-                  : `添加到地图 (${drafts.length})`}
+                  ? `正在保存 ${drafts.length} 张照片...`
+                  : processing && progress
+                    ? `处理中 ${progress.done}/${progress.total}`
+                    : `添加到地图 (${drafts.length})`}
               </span>
             </button>
           </div>

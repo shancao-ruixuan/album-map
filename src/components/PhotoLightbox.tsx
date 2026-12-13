@@ -98,7 +98,9 @@ export function PhotoLightbox({
         <div className="min-w-0">
           <div className="truncate text-[15px] font-semibold">{photo.title}</div>
           <div className="truncate text-[12px] text-white/60">
-            {photo.placeName || '未标记地图位置'} · {formatDateTime(photo.takenAt)}
+            {photo.placeName ||
+              (photo.lat !== null && photo.lng !== null ? '正在解析地名…' : '未标记地图位置')}{' '}
+            · {formatDateTime(photo.takenAt)}
           </div>
         </div>
 
@@ -304,7 +306,10 @@ export function PhotoLightbox({
                 <div className="min-w-0 flex-1">
                   <div className="text-white/50">拍摄地点</div>
                   <div className="mt-0.5 font-medium text-white/90">
-                    {photo.placeName || '尚未标记位置'}
+                    {photo.placeName ||
+                      (photo.lat !== null && photo.lng !== null
+                        ? '正在解析地名…'
+                        : '尚未标记位置')}
                   </div>
                   {photo.lat !== null && photo.lng !== null && (
                     <div className="mt-0.5 font-mono text-[11px] text-white/55">
