@@ -39,7 +39,7 @@ export function PhotoLightbox({
   onRelocatePhoto,
   onLocateOnMap,
 }: PhotoLightboxProps) {
-  const [showInfo, setShowInfo] = useState(true);
+  const [showInfo, setShowInfo] = useState(false);
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
@@ -64,15 +64,20 @@ export function PhotoLightbox({
     if (!photo) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (showInfo) setShowInfo(false);
+        else onClose();
+      }
       if (e.key === 'ArrowLeft' && hasPrev) onSelectPhoto(photos[currentIndex - 1]);
       if (e.key === 'ArrowRight' && hasNext) onSelectPhoto(photos[currentIndex + 1]);
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [photo, photos, currentIndex, hasPrev, hasNext, onClose, onSelectPhoto]);
+  }, [photo, photos, currentIndex, hasPrev, hasNext, onClose, onSelectPhoto, showInfo]);
 
   if (!photo) return null;
+
+  const hasCoords = photo.lat !== null && photo.lng !== null;
 
   const handleSaveMeta = () => {
     onUpdatePhoto({
@@ -91,6 +96,11 @@ export function PhotoLightbox({
     a.click();
   };
 
+  const handleLocate = () => {
+    onLocateOnMap(photo);
+    onClose();
+  };
+
   return (
     <div className="animate-fade-in fixed inset-0 z-[1200] flex flex-col bg-black/92 text-white backdrop-blur-2xl">
       {/* Top Toolbar */}
@@ -98,9 +108,8 @@ export function PhotoLightbox({
         <div className="min-w-0">
           <div className="truncate text-[15px] font-semibold">{photo.title}</div>
           <div className="truncate text-[12px] text-white/60">
-            {photo.placeName ||
-              (photo.lat !== null && photo.lng !== null ? '正在解析地名…' : '未标记地图位置')}{' '}
-            · {formatDateTime(photo.takenAt)}
+            {photo.placeName || (hasCoords ? '正在解析地名…' : '未标记地图位置')} ·{' '}
+            {formatDateTime(photo.takenAt)}
           </div>
         </div>
 
@@ -128,10 +137,24 @@ export function PhotoLightbox({
             <span className="hidden sm:inline">修改位置</span>
           </button>
 
+          {hasCoords && (
+            <button
+              type="button"
+              onClick={handleLocate}
+              title="在地图中聚焦此位置"
+              aria-label="在地图中聚焦此位置"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white/85 transition hover:bg-white/20"
+            >
+              <Navigation className="h-4 w-4" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowInfo((v) => !v)}
-            title="照片详情面板"
+            title={showInfo ? '收起照片信息' : '查看照片信息'}
+            aria-label={showInfo ? '收起照片信息' : '查看照片信息'}
+            aria-pressed={showInfo}
             className={`flex h-9 w-9 items-center justify-center rounded-full transition ${
               showInfo ? 'bg-[#007aff] text-white' : 'bg-white/10 text-white/85 hover:bg-white/20'
             }`}
@@ -144,7 +167,7 @@ export function PhotoLightbox({
             onClick={handleDownload}
             disabled={!fullImageUrl}
             title="下载原图"
-            className="flex disabled:opacity-40 h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white/85 transition hover:bg-white/20"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white/85 transition hover:bg-white/20 disabled:opacity-40"
           >
             <Download className="h-4 w-4" />
           </button>
@@ -172,9 +195,8 @@ export function PhotoLightbox({
         </div>
       </div>
 
-      {/* Main Content */}
-      <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
-        {/* Image Stage */}
+      {/* 图片始终占满剩余区域；信息改为按需浮层，不再压缩图片 */}
+      <div className="relative flex min-h-0 flex-1">
         <div
           className="relative flex flex-1 items-center justify-center overflow-hidden p-4 sm:p-8"
           onClick={() => setZoomed((z) => !z)}
@@ -221,130 +243,128 @@ export function PhotoLightbox({
           )}
         </div>
 
-        {/* Apple Photos Inspector Sidebar */}
         {showInfo && (
-          <aside className="apple-scroll w-full shrink-0 overflow-y-auto border-t border-white/10 bg-[#1c1c1e]/90 p-5 md:w-80 md:border-l md:border-t-0">
-            <div className="mb-4 flex items-center justify-between">
-              <span className="text-[13px] font-semibold text-white/90">照片信息</span>
-              {!editing ? (
-                <button
-                  type="button"
-                  onClick={() => setEditing(true)}
-                  className="flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px] text-white/80 hover:bg-white/20"
-                >
-                  <Edit3 className="h-3 w-3" />
-                  <span>编辑</span>
-                </button>
+          <>
+            <button
+              type="button"
+              aria-label="关闭照片信息"
+              className="absolute inset-0 z-10 bg-black/35 md:bg-transparent"
+              onClick={() => setShowInfo(false)}
+            />
+            <aside className="apple-scroll absolute inset-x-0 bottom-0 z-20 max-h-[72%] overflow-y-auto rounded-t-[24px] border-t border-white/10 bg-[#1c1c1e] p-5 shadow-2xl md:inset-y-0 md:left-auto md:right-0 md:max-h-none md:w-80 md:rounded-none md:border-l md:border-t-0">
+              <div className="mb-4 flex items-center justify-between">
+                <span className="text-[13px] font-semibold text-white/90">照片信息</span>
+                <div className="flex items-center gap-1.5">
+                  {!editing ? (
+                    <button
+                      type="button"
+                      onClick={() => setEditing(true)}
+                      className="flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px] text-white/80 hover:bg-white/20"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                      <span>编辑</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleSaveMeta}
+                      className="flex items-center gap-1 rounded-full bg-[#007aff] px-2.5 py-1 text-[11px] font-medium text-white"
+                    >
+                      <Check className="h-3 w-3" />
+                      <span>保存</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowInfo(false)}
+                    aria-label="关闭照片信息"
+                    className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-white/80 hover:bg-white/20"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {editing ? (
+                <div className="mb-5 space-y-2.5">
+                  <input
+                    type="text"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    className="w-full rounded-xl bg-white/10 px-3 py-2 text-[13px] outline-none ring-1 ring-white/15 focus:ring-[#007aff]"
+                    placeholder="照片标题"
+                  />
+                  <textarea
+                    rows={3}
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    className="w-full resize-none rounded-xl bg-white/10 px-3 py-2 text-[13px] outline-none ring-1 ring-white/15 focus:ring-[#007aff]"
+                    placeholder="添加拍摄笔记或故事..."
+                  />
+                </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleSaveMeta}
-                  className="flex items-center gap-1 rounded-full bg-[#007aff] px-2.5 py-1 text-[11px] font-medium text-white"
-                >
-                  <Check className="h-3 w-3" />
-                  <span>保存</span>
-                </button>
-              )}
-            </div>
-
-            {editing ? (
-              <div className="mb-5 space-y-2.5">
-                <input
-                  type="text"
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  className="w-full rounded-xl bg-white/10 px-3 py-2 text-[13px] outline-none ring-1 ring-white/15 focus:ring-[#007aff]"
-                  placeholder="照片标题"
-                />
-                <textarea
-                  rows={3}
-                  value={noteDraft}
-                  onChange={(e) => setNoteDraft(e.target.value)}
-                  className="w-full resize-none rounded-xl bg-white/10 px-3 py-2 text-[13px] outline-none ring-1 ring-white/15 focus:ring-[#007aff]"
-                  placeholder="添加拍摄笔记或故事..."
-                />
-              </div>
-            ) : (
-              <div className="mb-5">
-                <h3 className="text-[16px] font-semibold">{photo.title}</h3>
-                {photo.note ? (
-                  <p className="mt-1.5 text-[13px] leading-relaxed text-white/75">{photo.note}</p>
-                ) : (
-                  <p className="mt-1 text-[12px] text-white/40">点击右上角「编辑」添加说明</p>
-                )}
-              </div>
-            )}
-
-            <div className="space-y-3 rounded-2xl bg-white/[0.06] p-3.5 text-[12px]">
-              <div className="flex items-start gap-2.5">
-                <Calendar className="mt-0.5 h-4 w-4 shrink-0 text-white/55" />
-                <div>
-                  <div className="text-white/50">拍摄时间</div>
-                  <div className="mt-0.5 font-medium text-white/90">
-                    {formatDateTime(photo.takenAt)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-2.5">
-                <Camera className="mt-0.5 h-4 w-4 shrink-0 text-white/55" />
-                <div>
-                  <div className="text-white/50">来源与设备</div>
-                  <div className="mt-0.5 font-medium text-white/90">
-                    {photo.cameraModel ||
-                      (photo.source === 'camera'
-                        ? '摄像头拍摄'
-                        : photo.source === 'upload'
-                        ? '本地上传'
-                        : '内置演示')}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-2.5">
-                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#4da3ff]" />
-                <div className="min-w-0 flex-1">
-                  <div className="text-white/50">拍摄地点</div>
-                  <div className="mt-0.5 font-medium text-white/90">
-                    {photo.placeName ||
-                      (photo.lat !== null && photo.lng !== null
-                        ? '正在解析地名…'
-                        : '尚未标记位置')}
-                  </div>
-                  {photo.lat !== null && photo.lng !== null && (
-                    <div className="mt-0.5 font-mono text-[11px] text-white/55">
-                      {formatCoords(photo.lat, photo.lng)}
-                    </div>
+                <div className="mb-5">
+                  <h3 className="text-[16px] font-semibold">{photo.title}</h3>
+                  {photo.note ? (
+                    <p className="mt-1.5 text-[13px] leading-relaxed text-white/75">{photo.note}</p>
+                  ) : (
+                    <p className="mt-1 text-[12px] text-white/40">点击「编辑」添加说明</p>
                   )}
                 </div>
-              </div>
-            </div>
-
-            {/* Map Location Actions */}
-            <div className="mt-4 flex flex-col gap-2">
-              {photo.lat !== null && photo.lng !== null && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onLocateOnMap(photo);
-                    onClose();
-                  }}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-white/10 py-2.5 text-[13px] font-medium transition hover:bg-white/18"
-                >
-                  <Navigation className="h-4 w-4 text-[#4da3ff]" />
-                  <span>在地图中聚焦此位置</span>
-                </button>
               )}
+
+              <div className="space-y-3 rounded-2xl bg-white/[0.06] p-3.5 text-[12px]">
+                <div className="flex items-start gap-2.5">
+                  <Calendar className="mt-0.5 h-4 w-4 shrink-0 text-white/55" />
+                  <div>
+                    <div className="text-white/50">拍摄时间</div>
+                    <div className="mt-0.5 font-medium text-white/90">
+                      {formatDateTime(photo.takenAt)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2.5">
+                  <Camera className="mt-0.5 h-4 w-4 shrink-0 text-white/55" />
+                  <div>
+                    <div className="text-white/50">来源与设备</div>
+                    <div className="mt-0.5 font-medium text-white/90">
+                      {photo.cameraModel ||
+                        (photo.source === 'camera'
+                          ? '摄像头拍摄'
+                          : photo.source === 'upload'
+                            ? '本地上传'
+                            : '内置演示')}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2.5">
+                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#4da3ff]" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-white/50">拍摄地点</div>
+                    <div className="mt-0.5 font-medium text-white/90">
+                      {photo.placeName || (hasCoords ? '正在解析地名…' : '尚未标记位置')}
+                    </div>
+                    {hasCoords && (
+                      <div className="mt-0.5 font-mono text-[11px] text-white/55">
+                        {formatCoords(photo.lat!, photo.lng!)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => onRelocatePhoto(photo)}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#007aff] py-2.5 text-[13px] font-semibold text-white transition hover:bg-[#006be6]"
+                className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[#007aff] py-2.5 text-[13px] font-semibold text-white transition hover:bg-[#006be6]"
               >
                 <MapPin className="h-4 w-4" />
-                <span>{photo.lat !== null ? '在地图上重新标点' : '在地图上标记位置'}</span>
+                <span>{hasCoords ? '在地图上重新标点' : '在地图上标记位置'}</span>
               </button>
-            </div>
-          </aside>
+            </aside>
+          </>
         )}
       </div>
     </div>
