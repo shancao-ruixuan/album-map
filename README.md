@@ -2,6 +2,11 @@
 
 类似苹果「照片 → 地图」的纯前端 Web 应用：把照片标记到地图上，照片多时自动折叠聚合。
 
+## 在线预览
+
+- **海外（Vercel）**：[https://apple-photos-map.vercel.app/](https://apple-photos-map.vercel.app/)
+- **国内（腾讯云 CloudBase）**：[https://apple-map-zestful-bedbug-d8gmqfygo50179038.webapps.tcloudbase.com/](https://apple-map-zestful-bedbug-d8gmqfygo50179038.webapps.tcloudbase.com/)
+
 ## 功能
 
 - **位置定位**：浏览器定位，地图上显示当前位置与精度圈
@@ -92,6 +97,11 @@ src/
 ## 部署
 
 构建产物是纯静态文件，可部署到任意静态托管（Vercel、腾讯云 CloudBase 静态托管、Nginx 等）。`vite.config.ts` 已设置 `base: './'`，可部署在子路径下。
+
+当前预览地址：
+
+- 海外：[https://apple-photos-map.vercel.app/](https://apple-photos-map.vercel.app/)
+- 国内：[https://apple-map-zestful-bedbug-d8gmqfygo50179038.webapps.tcloudbase.com/](https://apple-map-zestful-bedbug-d8gmqfygo50179038.webapps.tcloudbase.com/)
 
 ```bash
 pnpm build        # 生成 dist/

@@ -7,6 +7,7 @@ import {
   Layers,
   Heart,
   MapPin,
+  ChevronDown,
   SlidersHorizontal,
   Route,
   Sparkles,
@@ -88,10 +89,13 @@ export function TopBar({
   const [placeResults, setPlaceResults] = useState<PlaceSearchResult[]>(() => getPopularPlaces());
   const [searching, setSearching] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const regionState = useRegion();
 
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const settingsRef = useRef<HTMLDivElement | null>(null);
+  const styleMenuRef = useRef<HTMLDivElement | null>(null);
+  const currentStyle = STYLE_OPTIONS.find((opt) => opt.id === mapStyle) ?? STYLE_OPTIONS[0];
 
   const isDarkSurface = mapStyle === 'dark' || mapStyle === 'satellite';
   const glassClass = isDarkSurface ? 'apple-glass-dark text-white' : 'apple-glass text-[#1c1c1e]';
@@ -106,9 +110,22 @@ export function TopBar({
       if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
         setSettingsOpen(false);
       }
+      if (styleMenuRef.current && !styleMenuRef.current.contains(e.target as Node)) {
+        setStyleMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setStyleMenuOpen(false);
+        setSettingsOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleKey);
+    };
   }, []);
 
   // Debounced place search
@@ -272,35 +289,60 @@ export function TopBar({
 
       {/* Right: Apple Segmented Map Style + Fold/Visibility Controls */}
       <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-        {/* Map Style Segmented Pill */}
-        <div
-          className={`flex h-10 items-center rounded-2xl p-1 ${glassClass}`}
-          role="tablist"
-          aria-label="地图风格"
-        >
-          {STYLE_OPTIONS.map((opt) => {
-            const active = mapStyle === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onMapStyleChange(opt.id)}
-                className={`rounded-xl px-3 py-1 text-[12px] font-medium transition-all ${
-                  active
-                    ? isDarkSurface
-                      ? 'bg-white/25 text-white shadow-sm'
-                      : 'bg-white text-[#1c1c1e] shadow-sm'
-                    : isDarkSurface
-                    ? 'text-white/70 hover:text-white'
-                    : 'text-[#3c3c43]/75 hover:text-[#1c1c1e]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
+        {/* Map style dropdown: one button so the control row fits narrow screens */}
+        <div ref={styleMenuRef} className="relative">
+          <button
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded={styleMenuOpen}
+            aria-label={`地图风格，当前${currentStyle.label}`}
+            onClick={() => {
+              setStyleMenuOpen((v) => !v);
+              setSettingsOpen(false);
+            }}
+            className={`flex h-10 items-center gap-1 rounded-2xl px-3 text-[12px] font-medium transition ${glassClass}`}
+          >
+            <Layers className="h-4 w-4" />
+            <span>{currentStyle.label}</span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition ${styleMenuOpen ? 'rotate-180' : ''} ${
+                isDarkSurface ? 'text-white/70' : 'text-[#3c3c43]/70'
+              }`}
+            />
+          </button>
+
+          {styleMenuOpen && (
+            <div
+              role="listbox"
+              aria-label="地图风格"
+              className={`animate-scale-in absolute left-0 top-12 z-20 w-36 rounded-2xl p-1.5 ${glassClass}`}
+            >
+              {STYLE_OPTIONS.map((opt) => {
+                const active = mapStyle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => {
+                      onMapStyleChange(opt.id);
+                      setStyleMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center rounded-xl px-3 py-2 text-left text-[13px] font-medium transition ${
+                      active
+                        ? 'bg-[#007aff] text-white shadow-sm'
+                        : isDarkSurface
+                        ? 'hover:bg-white/10'
+                        : 'hover:bg-black/[0.05]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Favorite Filter Button */}
@@ -353,7 +395,10 @@ export function TopBar({
         <div ref={settingsRef} className="relative">
           <button
             type="button"
-            onClick={() => setSettingsOpen((v) => !v)}
+            onClick={() => {
+              setSettingsOpen((v) => !v);
+              setStyleMenuOpen(false);
+            }}
             title="聚合折叠与更多选项"
             className={`flex h-10 items-center gap-1.5 rounded-2xl px-3 text-[12px] font-medium transition ${glassClass}`}
           >

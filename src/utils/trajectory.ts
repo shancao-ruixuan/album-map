@@ -178,17 +178,66 @@ export function collectTrajectoryNodes(
   return sortTrajectoryNodes(nodes);
 }
 
-/** 段中点是否在扩展后的屏幕矩形内（用于限制动画段数） */
+function viewportRect(
+  width: number,
+  height: number,
+  pad: number
+): { minX: number; maxX: number; minY: number; maxY: number } {
+  return {
+    minX: -width * pad,
+    maxX: width * (1 + pad),
+    minY: -height * pad,
+    maxY: height * (1 + pad),
+  };
+}
+
+function pointInRect(
+  x: number,
+  y: number,
+  rect: { minX: number; maxX: number; minY: number; maxY: number }
+): boolean {
+  return x >= rect.minX && x <= rect.maxX && y >= rect.minY && y <= rect.maxY;
+}
+
+/**
+ * 段是否与扩展后的屏幕矩形相交（用于动画层）。
+ * 不用「中点在屏内」：放大后长线段两端常在屏外，曲线穿过视野但 t=0.5 点可能落在屏外，会误跳过动画。
+ */
+export function segmentIntersectsViewport(
+  segment: TrajectoryQuadraticSegment,
+  width: number,
+  height: number,
+  pad = 0.35
+): boolean {
+  const rect = viewportRect(width, height, pad);
+  const sampleTs = [0, 0.2, 0.4, 0.5, 0.6, 0.8, 1] as const;
+  const points = sampleTs.map((t) =>
+    quadBezierPoint(segment.from, segment.control, segment.to, t)
+  );
+  points.push(segment.control);
+
+  if (points.some((p) => pointInRect(p.x, p.y, rect))) return true;
+
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const segMinX = Math.min(...xs);
+  const segMaxX = Math.max(...xs);
+  const segMinY = Math.min(...ys);
+  const segMaxY = Math.max(...ys);
+  return !(
+    segMaxX < rect.minX ||
+    segMinX > rect.maxX ||
+    segMaxY < rect.minY ||
+    segMinY > rect.maxY
+  );
+}
+
+/** @deprecated 使用 segmentIntersectsViewport */
 export function segmentMidpointInViewport(
   segment: TrajectoryQuadraticSegment,
   width: number,
   height: number,
   pad = 0.35
 ): boolean {
-  const mid = quadBezierPoint(segment.from, segment.control, segment.to, 0.5);
-  const minX = -width * pad;
-  const maxX = width * (1 + pad);
-  const minY = -height * pad;
-  const maxY = height * (1 + pad);
-  return mid.x >= minX && mid.x <= maxX && mid.y >= minY && mid.y <= maxY;
+  return segmentIntersectsViewport(segment, width, height, pad);
 }

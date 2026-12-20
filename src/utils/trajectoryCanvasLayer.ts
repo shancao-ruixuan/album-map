@@ -1,18 +1,19 @@
 import L from 'leaflet';
 import {
   buildQuadraticSegments,
-  segmentMidpointInViewport,
+  segmentIntersectsViewport,
   type TrajectoryNode,
   type TrajectoryQuadraticSegment,
 } from './trajectory';
 
-/** 每段弧线各自循环流动的周期（毫秒） */
-const SEGMENT_FLOW_PERIOD_MS = 2_600;
+/** 每段弧线虚线流动周期（毫秒） */
+const SEGMENT_FLOW_PERIOD_MS = 1_600;
 /** 段与段之间的相位错开，避免同步闪烁 */
-const SEGMENT_FLOW_STAGGER_MS = 420;
+const SEGMENT_FLOW_STAGGER_MS = 380;
 
-const FLOW_DASH_MAIN: [number, number] = [14, 20];
-const FLOW_DASH_GLOW: [number, number] = [8, 26];
+const FLOW_DASH_MAIN: [number, number] = [12, 10];
+const FLOW_DASH_HIGHLIGHT: [number, number] = [6, 16];
+const FLOW_DASH_TRAVEL_PX = 56;
 
 /** 与 Leaflet Canvas Renderer 相同，给缩放动画留出边缘余量 */
 const CANVAS_PADDING = 0.15;
@@ -44,7 +45,7 @@ function strokeQuadratic(
   ctx.stroke();
 }
 
-/** 单段弧线上的虚线流动（迁徙每线独立，非整路径单点） */
+/** 方案一：细线高对比虚线，沿每段曲线流动 */
 function drawSegmentFlow(
   ctx: CanvasRenderingContext2D,
   segment: TrajectoryQuadraticSegment,
@@ -54,22 +55,22 @@ function drawSegmentFlow(
   const phase =
     ((now + segmentIndex * SEGMENT_FLOW_STAGGER_MS) % SEGMENT_FLOW_PERIOD_MS) /
     SEGMENT_FLOW_PERIOD_MS;
-  const dashTravel = phase * (FLOW_DASH_MAIN[0] + FLOW_DASH_MAIN[1] + FLOW_DASH_GLOW[0] + FLOW_DASH_GLOW[1]);
+  const dashOffset = -phase * FLOW_DASH_TRAVEL_PX;
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
   ctx.setLineDash(FLOW_DASH_MAIN);
-  ctx.lineDashOffset = -dashTravel;
-  ctx.strokeStyle = 'rgba(90, 200, 255, 0.82)';
-  ctx.lineWidth = 2.4;
+  ctx.lineDashOffset = dashOffset;
+  ctx.strokeStyle = 'rgba(0, 122, 255, 0.92)';
+  ctx.lineWidth = 2.1;
   strokeQuadratic(ctx, segment);
 
-  ctx.setLineDash(FLOW_DASH_GLOW);
-  ctx.lineDashOffset = -dashTravel * 1.2;
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-  ctx.lineWidth = 1.3;
+  ctx.setLineDash(FLOW_DASH_HIGHLIGHT);
+  ctx.lineDashOffset = dashOffset;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.lineWidth = 1.05;
   strokeQuadratic(ctx, segment);
 
   ctx.restore();
@@ -149,15 +150,10 @@ export function createTrajectoryCanvasLayer(
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    ctx.strokeStyle = 'rgba(0, 122, 255, 0.2)';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = 'rgba(0, 122, 255, 0.32)';
+    ctx.lineWidth = 1.45;
     for (const segment of segments) {
-      strokeQuadratic(ctx, segment);
-    }
-
-    ctx.strokeStyle = 'rgba(0, 122, 255, 0.38)';
-    ctx.lineWidth = 1.1;
-    for (const segment of segments) {
+      if (!segmentIntersectsViewport(segment, size.x, size.y, CANVAS_PADDING + 0.12)) continue;
       strokeQuadratic(ctx, segment);
     }
 
@@ -178,7 +174,7 @@ export function createTrajectoryCanvasLayer(
 
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i];
-      if (!segmentMidpointInViewport(segment, size.x, size.y, CANVAS_PADDING + 0.2)) continue;
+      if (!segmentIntersectsViewport(segment, size.x, size.y, CANVAS_PADDING + 0.12)) continue;
       drawSegmentFlow(ctx, segment, now, i);
     }
   };
