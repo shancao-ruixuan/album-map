@@ -16,6 +16,11 @@ import type {
   UserLocation,
 } from '../types/photo';
 import { TIANDITU_KEY, useRegion } from '../utils/region';
+import { collectTrajectoryNodes } from '../utils/trajectory';
+import {
+  createTrajectoryCanvasLayer,
+  type TrajectoryCanvasLayerHandle,
+} from '../utils/trajectoryCanvasLayer';
 
 export interface PhotoMapHandle {
   flyTo: (lat: number, lng: number, zoom?: number) => void;
@@ -31,6 +36,7 @@ interface PhotoMapProps {
   mapStyle: MapStyleId;
   clusterDensity: ClusterDensity;
   pinsVisible: boolean;
+  trajectoryEnabled: boolean;
   dragRelocateEnabled: boolean;
   selectedPhotoId: string | null;
   userLocation: UserLocation | null;
@@ -191,6 +197,7 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
     mapStyle,
     clusterDensity,
     pinsVisible,
+    trajectoryEnabled,
     dragRelocateEnabled,
     selectedPhotoId,
     userLocation,
@@ -210,6 +217,7 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
   const overlayLayerRef = useRef<L.TileLayer | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const userLayerRef = useRef<L.LayerGroup | null>(null);
+  const trajectoryLayerRef = useRef<(L.Layer & TrajectoryCanvasLayerHandle) | null>(null);
 
   const [viewTick, setViewTick] = useState(0);
   // 国内网络用天地图瓦片，海外用 Esri（见 utils/region.ts）
@@ -321,6 +329,16 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
 
     markersLayerRef.current = L.layerGroup().addTo(map);
     userLayerRef.current = L.layerGroup().addTo(map);
+
+    map.createPane('trajectoryPane');
+    const trajectoryPane = map.getPane('trajectoryPane');
+    if (trajectoryPane) {
+      trajectoryPane.style.zIndex = '450';
+      trajectoryPane.style.pointerEvents = 'none';
+    }
+    const trajectoryLayer = createTrajectoryCanvasLayer('trajectoryPane');
+    trajectoryLayer.addTo(map);
+    trajectoryLayerRef.current = trajectoryLayer;
 
     const handleViewChange = () => {
       callbacksRef.current.onZoomChange?.(map.getZoom());
@@ -441,7 +459,9 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
     const visible = pinnedPhotos.filter((p) => bounds.contains([p.lat, p.lng]));
     callbacksRef.current.onViewportPhotosChange(visible);
 
-    if (!pinsVisible || pinnedPhotos.length === 0) return;
+    if (!pinsVisible || pinnedPhotos.length === 0) {
+      return;
+    }
 
     // Expand query bbox slightly so edge pins don't pop abruptly
     const padBounds = bounds.pad(0.18);
@@ -535,7 +555,7 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
         marker.addTo(layer);
       } else {
         const photo = photoMapById.get(props.photoId);
-        if (!photo) continue;
+        if (!photo || photo.lat === null || photo.lng === null) continue;
 
         const isSelected = selectedPhotoId === photo.id;
         const icon = L.divIcon({
@@ -570,6 +590,7 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
         marker.addTo(layer);
       }
     }
+
   }, [
     supercluster,
     pinnedPhotos,
@@ -578,6 +599,30 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
     dragRelocateEnabled,
     selectedPhotoId,
     viewTick,
+  ]);
+
+  // 轨迹：全库按当前缩放展开后的图钉，Canvas 贝塞尔迁徙动画
+  useEffect(() => {
+    const layer = trajectoryLayerRef.current;
+    const map = mapRef.current;
+    if (!layer || !map) return;
+
+    if (!trajectoryEnabled || !pinsVisible || pinnedPhotos.length === 0) {
+      layer.setTrajectory([], false);
+      return;
+    }
+
+    const zoom = Math.round(map.getZoom());
+    const nodes = collectTrajectoryNodes(supercluster, photoMapById, undefined, zoom);
+    layer.setTrajectory(nodes, nodes.length >= 2);
+  }, [
+    supercluster,
+    photoMapById,
+    pinnedPhotos.length,
+    pinsVisible,
+    trajectoryEnabled,
+    viewTick,
+    clusterDensity,
   ]);
 
   return (

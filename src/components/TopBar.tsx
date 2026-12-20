@@ -8,6 +8,7 @@ import {
   Heart,
   MapPin,
   SlidersHorizontal,
+  Route,
   Sparkles,
   Trash2,
   Maximize2,
@@ -37,6 +38,8 @@ interface TopBarProps {
   onClusterDensityChange: (density: ClusterDensity) => void;
   pinsVisible: boolean;
   onTogglePinsVisible: () => void;
+  trajectoryEnabled: boolean;
+  onToggleTrajectory: () => void;
   onlyFavorites: boolean;
   onToggleOnlyFavorites: () => void;
   onSelectPlace: (place: PlaceSearchResult) => void;
@@ -69,6 +72,8 @@ export function TopBar({
   onClusterDensityChange,
   pinsVisible,
   onTogglePinsVisible,
+  trajectoryEnabled,
+  onToggleTrajectory,
   onlyFavorites,
   onToggleOnlyFavorites,
   onSelectPlace,
@@ -311,6 +316,22 @@ export function TopBar({
         >
           <Heart className={`h-4 w-4 ${onlyFavorites ? 'fill-current' : ''}`} />
           <span className="hidden md:inline">收藏</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleTrajectory}
+          title={
+            trajectoryEnabled
+              ? '关闭按拍摄时间连接的迁徙轨迹'
+              : '按拍摄时间连接全库已展开的照片轨迹'
+          }
+          className={`flex h-10 items-center gap-1.5 rounded-2xl px-3 text-[12px] font-medium transition ${
+            trajectoryEnabled ? 'bg-[#007aff] text-white shadow-lg' : glassClass
+          }`}
+        >
+          <Route className="h-4 w-4" />
+          <span className="hidden sm:inline">轨迹</span>
         </button>
 
         {/* Hide / Show All Pins Button */}

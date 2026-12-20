@@ -48,6 +48,7 @@ export default function App() {
   const [mapStyle, setMapStyle] = useState<MapStyleId>('apple');
   const [clusterDensity, setClusterDensity] = useState<ClusterDensity>('standard');
   const [pinsVisible, setPinsVisible] = useState(true);
+  const [trajectoryEnabled, setTrajectoryEnabled] = useState(false);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [dragRelocateEnabled, setDragRelocateEnabled] = useState(false);
 
@@ -445,6 +446,7 @@ export default function App() {
         mapStyle={mapStyle}
         clusterDensity={clusterDensity}
         pinsVisible={pinsVisible}
+        trajectoryEnabled={trajectoryEnabled}
         dragRelocateEnabled={dragRelocateEnabled}
         selectedPhotoId={lightboxPhotoId}
         userLocation={userLocation}
@@ -478,6 +480,15 @@ export default function App() {
           );
         }}
         pinsVisible={pinsVisible}
+        trajectoryEnabled={trajectoryEnabled}
+        onToggleTrajectory={() => {
+          const next = !trajectoryEnabled;
+          setTrajectoryEnabled(next);
+          pushToast(
+            next ? '已按拍摄时间绘制全库迁徙弯曲线' : '已关闭拍摄轨迹',
+            'info'
+          );
+        }}
         onTogglePinsVisible={() => {
           setPinsVisible((v) => {
             pushToast(v ? '已折叠隐藏地图上的全部照片标记' : '已重新显示地图照片标记', 'info');
