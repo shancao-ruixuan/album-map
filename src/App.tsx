@@ -24,6 +24,14 @@ import { generateDemoPhotos } from './utils/demoPhotos';
 import { enqueuePlaceNames } from './utils/placeNameQueue';
 import { reverseGeocode } from './utils/geocode';
 import { createId } from './utils/imageUtils';
+import {
+  downloadBackupBlob,
+  exportBackupBlob,
+  importBackupZip,
+  peekBackupZip,
+  selfTestBackupZipRoundtrip,
+  type ImportBackupMode,
+} from './utils/backup';
 import { PhotoMap, type PhotoMapHandle } from './components/PhotoMap';
 import { TopBar } from './components/TopBar';
 import { FloatingActions } from './components/FloatingActions';
@@ -32,6 +40,7 @@ import { CameraModal } from './components/CameraModal';
 import { UploadModal } from './components/UploadModal';
 import { PhotoLightbox } from './components/PhotoLightbox';
 import { ToastStack } from './components/Toast';
+import { BackupModal } from './components/BackupModal';
 
 export default function App() {
   const mapRef = useRef<PhotoMapHandle | null>(null);
@@ -77,6 +86,8 @@ export default function App() {
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
   const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     const id = createId();
     setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
@@ -379,6 +390,76 @@ export default function App() {
     pushToast('已清空全部照片，随时可拍照、上传或重新加载演示', 'info');
   }, [pushToast]);
 
+  const reloadPhotosFromDb = useCallback(async () => {
+    const all = await getAllPhotos();
+    setPhotos(all);
+    setPinsVisible(true);
+    setActiveCluster(null);
+    if (all.length > 0) {
+      mapRef.current?.fitToPhotos(all);
+    }
+    return all;
+  }, []);
+
+  const handleExportBackup = useCallback(
+    async (excludeDemo: boolean) => {
+      if (backupBusy) return;
+      setBackupBusy(true);
+      try {
+        const { blob, summary } = await exportBackupBlob({
+          excludeDemo,
+          onProgress: () => {},
+        });
+        if (summary.photoCount === 0) {
+          pushToast('没有可导出的照片', 'warning');
+          return;
+        }
+        downloadBackupBlob(blob);
+        const mb = (summary.bytes / (1024 * 1024)).toFixed(1);
+        const skip =
+          summary.skippedNoImage > 0 ? `，${summary.skippedNoImage} 张因缺少大图已跳过` : '';
+        pushToast(`已导出 ${summary.photoCount} 张（约 ${mb} MB）${skip}`, 'success');
+      } catch (e) {
+        pushToast(e instanceof Error ? e.message : '导出失败', 'error');
+      } finally {
+        setBackupBusy(false);
+      }
+    },
+    [backupBusy, pushToast]
+  );
+
+  const handleImportBackup = useCallback(
+    async (file: File, mode: ImportBackupMode) => {
+      if (backupBusy) return;
+      setBackupBusy(true);
+      try {
+        const buffer = await file.arrayBuffer();
+        const { manifest } = peekBackupZip(buffer);
+        const result = await importBackupZip(buffer, mode);
+        await reloadPhotosFromDb();
+        const parts = [
+          `已导入 ${result.imported} 张`,
+          result.skipped > 0 ? `跳过 ${result.skipped} 张` : '',
+          result.failed > 0 ? `${result.failed} 张失败` : '',
+        ].filter(Boolean);
+        pushToast(`${parts.join('，')}（备份共 ${manifest.photoCount} 张）`, 'success');
+        setBackupModalOpen(false);
+      } catch (e) {
+        pushToast(e instanceof Error ? e.message : '导入失败', 'error');
+      } finally {
+        setBackupBusy(false);
+      }
+    },
+    [backupBusy, pushToast, reloadPhotosFromDb]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (new URLSearchParams(window.location.search).get('backupTest') !== '1') return;
+    const r = selfTestBackupZipRoundtrip();
+    console.info('[backup self-test]', r.message);
+  }, []);
+
   // Global drag-and-drop image upload onto the map
   useEffect(() => {
     let dragCounter = 0;
@@ -515,6 +596,8 @@ export default function App() {
         onFitAllPhotos={() => mapRef.current?.fitToPhotos(displayedPhotos)}
         onRestoreDemo={handleRestoreDemo}
         onClearAll={handleClearAll}
+        backupBusy={backupBusy}
+        onOpenBackup={() => setBackupModalOpen(true)}
       />
 
       {/* Floating Active Mode Banner (Pin Drop / Drag Relocate) */}
@@ -621,6 +704,17 @@ export default function App() {
         mapCenter={mapRef.current?.getCenter() ?? { lat: 31.2304, lng: 121.4737 }}
         onClose={() => setUploadState({ open: false, initialFiles: [], presetCoord: null })}
         onImportPhotos={handleImportPhotos}
+      />
+
+      <BackupModal
+        open={backupModalOpen}
+        photoCount={photos.length}
+        busy={backupBusy}
+        onClose={() => {
+          if (!backupBusy) setBackupModalOpen(false);
+        }}
+        onExport={handleExportBackup}
+        onImportFile={handleImportBackup}
       />
 
       {/* Full-Screen Apple Photos Lightbox */}

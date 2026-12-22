@@ -14,6 +14,8 @@ import {
   Trash2,
   Maximize2,
   MapPinOff,
+  HardDrive,
+  Loader2,
 } from 'lucide-react';
 import type {
   ClusterDensity,
@@ -49,6 +51,8 @@ interface TopBarProps {
   onFitAllPhotos: () => void;
   onRestoreDemo: () => void;
   onClearAll: () => void;
+  backupBusy: boolean;
+  onOpenBackup: () => void;
 }
 
 const STYLE_OPTIONS: { id: MapStyleId; label: string }[] = [
@@ -83,6 +87,8 @@ export function TopBar({
   onFitAllPhotos,
   onRestoreDemo,
   onClearAll,
+  backupBusy,
+  onOpenBackup,
 }: TopBarProps) {
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -408,7 +414,7 @@ export function TopBar({
 
           {settingsOpen && (
             <div
-              className={`animate-scale-in absolute right-0 top-12 w-72 rounded-2xl p-3 ${glassClass}`}
+              className={`animate-scale-in absolute right-0 top-12 max-h-[min(calc(100vh-5.5rem),26rem)] w-72 overflow-y-auto overscroll-contain rounded-2xl p-3 ${glassClass}`}
             >
               <div className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold">
                 <Layers className="h-3.5 w-3.5 text-[#007aff]" />
@@ -498,6 +504,27 @@ export function TopBar({
               />
 
               <div className="space-y-1">
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    onOpenBackup();
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left transition disabled:opacity-50 ${
+                    isDarkSurface ? 'hover:bg-white/10' : 'hover:bg-black/[0.05]'
+                  }`}
+                >
+                  {backupBusy ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#007aff]" />
+                  ) : (
+                    <HardDrive className="h-4 w-4 shrink-0 text-[#007aff]" />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-medium">备份与恢复</span>
+                    <span className={`block text-[11px] ${subtleText}`}>ZIP 导出 · 换机恢复</span>
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
