@@ -7,6 +7,9 @@ export interface PhotoItem {
   lat: number | null;
   lng: number | null;
   placeName?: string;
+  /** 去过城市的国标 adcode（地级市 / 直辖市）。空字符串表示已解析但不是国内城市 */
+  adminCityAdcode?: string;
+  adminCityName?: string;
   takenAt: number;
   createdAt: number;
   source: 'camera' | 'upload' | 'demo';

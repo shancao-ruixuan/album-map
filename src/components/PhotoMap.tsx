@@ -9,7 +9,6 @@ import {
 import L from 'leaflet';
 import Supercluster from 'supercluster';
 import type {
-  ClusterDensity,
   MapStyleId,
   PhotoItem,
   PinMode,
@@ -17,6 +16,8 @@ import type {
 } from '../types/photo';
 import { TIANDITU_KEY, useRegion } from '../utils/region';
 import { collectTrajectoryNodes } from '../utils/trajectory';
+import { collectVisitedCities } from '../utils/cityAdmin';
+import { getCityBounds } from '../utils/cityBounds';
 import {
   createTrajectoryCanvasLayer,
   type TrajectoryCanvasLayerHandle,
@@ -34,9 +35,9 @@ export interface PhotoMapHandle {
 interface PhotoMapProps {
   photos: PhotoItem[];
   mapStyle: MapStyleId;
-  clusterDensity: ClusterDensity;
   pinsVisible: boolean;
   trajectoryEnabled: boolean;
+  footprintEnabled: boolean;
   dragRelocateEnabled: boolean;
   selectedPhotoId: string | null;
   userLocation: UserLocation | null;
@@ -125,11 +126,8 @@ const TILE_CONFIGS_GLOBAL: Record<MapStyleId, TileConfig> = {
   },
 };
 
-const DENSITY_OPTIONS: Record<ClusterDensity, { radius: number; maxZoom: number }> = {
-  compact: { radius: 118, maxZoom: 17 },
-  standard: { radius: 86, maxZoom: 16 },
-  expanded: { radius: 36, maxZoom: 14 },
-};
+/** 固定宽松展开：尽量展示单张照片，仅重叠时折叠 */
+const CLUSTER_OPTIONS = { radius: 36, maxZoom: 14 };
 
 interface PhotoPointProps {
   photoId: string;
@@ -195,9 +193,9 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
   {
     photos,
     mapStyle,
-    clusterDensity,
     pinsVisible,
     trajectoryEnabled,
+    footprintEnabled,
     dragRelocateEnabled,
     selectedPhotoId,
     userLocation,
@@ -218,6 +216,7 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const userLayerRef = useRef<L.LayerGroup | null>(null);
   const trajectoryLayerRef = useRef<(L.Layer & TrajectoryCanvasLayerHandle) | null>(null);
+  const footprintLayerRef = useRef<L.LayerGroup | null>(null);
 
   const [viewTick, setViewTick] = useState(0);
   // 国内网络用天地图瓦片，海外用 Esri（见 utils/region.ts）
@@ -260,10 +259,9 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
   }, [pinnedPhotos]);
 
   const supercluster = useMemo(() => {
-    const cfg = DENSITY_OPTIONS[clusterDensity];
     const index = new Supercluster<PhotoPointProps>({
-      radius: cfg.radius,
-      maxZoom: cfg.maxZoom,
+      radius: CLUSTER_OPTIONS.radius,
+      maxZoom: CLUSTER_OPTIONS.maxZoom,
       minZoom: 1,
     });
     index.load(
@@ -277,7 +275,7 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
       }))
     );
     return index;
-  }, [pinnedPhotos, clusterDensity]);
+  }, [pinnedPhotos]);
 
   useImperativeHandle(ref, () => ({
     flyTo(lat: number, lng: number, zoom = 14) {
@@ -329,6 +327,14 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
 
     markersLayerRef.current = L.layerGroup().addTo(map);
     userLayerRef.current = L.layerGroup().addTo(map);
+
+    map.createPane('footprintPane');
+    const footprintPane = map.getPane('footprintPane');
+    if (footprintPane) {
+      footprintPane.style.zIndex = '350';
+      footprintPane.style.pointerEvents = 'none';
+    }
+    footprintLayerRef.current = L.layerGroup([], { pane: 'footprintPane' }).addTo(map);
 
     map.createPane('trajectoryPane');
     const trajectoryPane = map.getPane('trajectoryPane');
@@ -601,13 +607,48 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
     viewTick,
   ]);
 
+  // 足迹：按照片所在地级市 / 直辖市高亮行政区
+  useEffect(() => {
+    const layer = footprintLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    if (!footprintEnabled) return;
+
+    const cities = collectVisitedCities(photos);
+    if (cities.length === 0) return;
+
+    let cancelled = false;
+    const dark = mapStyle === 'dark' || mapStyle === 'satellite';
+    void getCityBounds(cities.map((c) => c.adcode)).then((bounds) => {
+      if (cancelled) return;
+      layer.clearLayers();
+      bounds.forEach((geo) => {
+        L.geoJSON(geo, {
+          interactive: false,
+          pane: 'footprintPane',
+          style: {
+            color: dark ? '#5eead4' : '#0f766e',
+            weight: 2,
+            opacity: 0.95,
+            fillColor: dark ? '#2dd4bf' : '#0d9488',
+            fillOpacity: dark ? 0.42 : 0.38,
+          },
+        }).addTo(layer);
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [footprintEnabled, photos, mapStyle]);
+
   // 轨迹：全库按当前缩放展开后的图钉，Canvas 贝塞尔迁徙动画
   useEffect(() => {
     const layer = trajectoryLayerRef.current;
     const map = mapRef.current;
     if (!layer || !map) return;
 
-    if (!trajectoryEnabled || !pinsVisible || pinnedPhotos.length === 0) {
+    if (!trajectoryEnabled || pinnedPhotos.length === 0) {
       layer.setTrajectory([], false);
       return;
     }
@@ -615,15 +656,7 @@ export const PhotoMap = forwardRef<PhotoMapHandle, PhotoMapProps>(function Photo
     const zoom = Math.round(map.getZoom());
     const nodes = collectTrajectoryNodes(supercluster, photoMapById, undefined, zoom);
     layer.setTrajectory(nodes, nodes.length >= 2);
-  }, [
-    supercluster,
-    photoMapById,
-    pinnedPhotos.length,
-    pinsVisible,
-    trajectoryEnabled,
-    viewTick,
-    clusterDensity,
-  ]);
+  }, [supercluster, photoMapById, pinnedPhotos.length, trajectoryEnabled, viewTick]);
 
   return (
     <div

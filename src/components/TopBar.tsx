@@ -10,6 +10,7 @@ import {
   ChevronDown,
   SlidersHorizontal,
   Route,
+  LandPlot,
   Sparkles,
   Trash2,
   Maximize2,
@@ -18,7 +19,6 @@ import {
   Loader2,
 } from 'lucide-react';
 import type {
-  ClusterDensity,
   MapStyleId,
   PhotoItem,
   PlaceSearchResult,
@@ -37,12 +37,13 @@ interface TopBarProps {
   unpinnedCount: number;
   mapStyle: MapStyleId;
   onMapStyleChange: (style: MapStyleId) => void;
-  clusterDensity: ClusterDensity;
-  onClusterDensityChange: (density: ClusterDensity) => void;
   pinsVisible: boolean;
   onTogglePinsVisible: () => void;
   trajectoryEnabled: boolean;
   onToggleTrajectory: () => void;
+  footprintEnabled: boolean;
+  visitedCityCount: number;
+  onToggleFootprint: () => void;
   onlyFavorites: boolean;
   onToggleOnlyFavorites: () => void;
   onSelectPlace: (place: PlaceSearchResult) => void;
@@ -62,23 +63,18 @@ const STYLE_OPTIONS: { id: MapStyleId; label: string }[] = [
   { id: 'dark', label: '暗色' },
 ];
 
-const DENSITY_LABELS: Record<ClusterDensity, { label: string; desc: string }> = {
-  compact: { label: '紧凑折叠', desc: '更多邻近照片合并为堆叠卡片，地图更清爽' },
-  standard: { label: '标准聚合', desc: '苹果相册默认风格，随缩放自然展开' },
-  expanded: { label: '宽松展开', desc: '尽量展示单张照片，仅重叠时折叠' },
-};
-
 export function TopBar({
   photos,
   unpinnedCount,
   mapStyle,
   onMapStyleChange,
-  clusterDensity,
-  onClusterDensityChange,
   pinsVisible,
   onTogglePinsVisible,
   trajectoryEnabled,
   onToggleTrajectory,
+  footprintEnabled,
+  visitedCityCount,
+  onToggleFootprint,
   onlyFavorites,
   onToggleOnlyFavorites,
   onSelectPlace,
@@ -382,6 +378,24 @@ export function TopBar({
           <span className="hidden sm:inline">轨迹</span>
         </button>
 
+        <button
+          type="button"
+          onClick={onToggleFootprint}
+          title={
+            footprintEnabled
+              ? '关闭去过城市的区域高亮'
+              : '按拍照位置高亮去过的城市'
+          }
+          className={`flex h-10 items-center gap-1.5 rounded-2xl px-3 text-[12px] font-medium transition ${
+            footprintEnabled ? 'bg-[#0f766e] text-white shadow-lg' : glassClass
+          }`}
+        >
+          <LandPlot className="h-4 w-4" />
+          <span className="hidden sm:inline">
+            {footprintEnabled ? `足迹 ${visitedCityCount}` : '足迹'}
+          </span>
+        </button>
+
         {/* Hide / Show All Pins Button */}
         <button
           type="button"
@@ -405,56 +419,17 @@ export function TopBar({
               setSettingsOpen((v) => !v);
               setStyleMenuOpen(false);
             }}
-            title="聚合折叠与更多选项"
+            title="更多选项"
             className={`flex h-10 items-center gap-1.5 rounded-2xl px-3 text-[12px] font-medium transition ${glassClass}`}
           >
             <SlidersHorizontal className="h-4 w-4" />
-            <span className="hidden lg:inline">{DENSITY_LABELS[clusterDensity].label}</span>
+            <span className="hidden lg:inline">更多</span>
           </button>
 
           {settingsOpen && (
             <div
               className={`animate-scale-in absolute right-0 top-12 max-h-[min(calc(100vh-5.5rem),26rem)] w-72 overflow-y-auto overscroll-contain rounded-2xl p-3 ${glassClass}`}
             >
-              <div className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold">
-                <Layers className="h-3.5 w-3.5 text-[#007aff]" />
-                <span>照片聚合折叠程度</span>
-              </div>
-              <div className="space-y-1.5">
-                {(['compact', 'standard', 'expanded'] as ClusterDensity[]).map((d) => {
-                  const active = clusterDensity === d;
-                  return (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => onClusterDensityChange(d)}
-                      className={`w-full rounded-xl px-3 py-2 text-left transition ${
-                        active
-                          ? 'bg-[#007aff] text-white shadow-sm'
-                          : isDarkSurface
-                          ? 'bg-white/5 hover:bg-white/10'
-                          : 'bg-black/[0.04] hover:bg-black/[0.07]'
-                      }`}
-                    >
-                      <div className="text-[13px] font-medium">{DENSITY_LABELS[d].label}</div>
-                      <div
-                        className={`text-[11px] ${
-                          active ? 'text-white/85' : subtleText
-                        }`}
-                      >
-                        {DENSITY_LABELS[d].desc}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div
-                className={`my-2.5 h-px ${
-                  isDarkSurface ? 'bg-white/15' : 'bg-black/10'
-                }`}
-              />
-
               {/* Map data source: auto-detected China / overseas */}
               <div className="mb-1">
                 <div className="mb-1.5 flex items-center justify-between text-[12px] font-semibold">

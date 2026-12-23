@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapPin, Move, Upload, X } from 'lucide-react';
 import type {
-  ClusterDensity,
   MapStyleId,
   PhotoDraft,
   PhotoItem,
@@ -22,7 +21,8 @@ import {
 } from './utils/db';
 import { generateDemoPhotos } from './utils/demoPhotos';
 import { enqueuePlaceNames } from './utils/placeNameQueue';
-import { reverseGeocode } from './utils/geocode';
+import { reverseGeocode, reverseGeocodePlace } from './utils/geocode';
+import { collectVisitedCities, needsCityBackfill } from './utils/cityAdmin';
 import { createId } from './utils/imageUtils';
 import {
   downloadBackupBlob,
@@ -55,9 +55,9 @@ export default function App() {
 
   // Map & visual states
   const [mapStyle, setMapStyle] = useState<MapStyleId>('apple');
-  const [clusterDensity, setClusterDensity] = useState<ClusterDensity>('standard');
   const [pinsVisible, setPinsVisible] = useState(true);
   const [trajectoryEnabled, setTrajectoryEnabled] = useState(false);
+  const [footprintEnabled, setFootprintEnabled] = useState(false);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [dragRelocateEnabled, setDragRelocateEnabled] = useState(false);
 
@@ -137,6 +137,8 @@ export default function App() {
     () => photos.filter((p) => p.lat === null || p.lng === null),
     [photos]
   );
+
+  const visitedCities = useMemo(() => collectVisitedCities(displayedPhotos), [displayedPhotos]);
 
   const drawerPhotos = activeCluster ? activeCluster.photos : viewportPhotos;
   const drawerTitle = activeCluster
@@ -230,21 +232,26 @@ export default function App() {
   // 后台补全地名：只依赖 ref，回调引用稳定
   const startPlaceNameBackfill = useCallback((items: PhotoItem[]) => {
     const tasks = items
-      .filter((p) => p.lat !== null && p.lng !== null && !p.placeName)
+      .filter(needsCityBackfill)
       .map((p) => ({ id: p.id, lat: p.lat as number, lng: p.lng as number }));
     if (tasks.length === 0) return;
 
     enqueuePlaceNames(tasks, {
       isNeeded: (id) => {
         const p = photosRef.current.find((x) => x.id === id);
-        return !!p && p.lat !== null && p.lng !== null && !p.placeName;
+        return !!p && needsCityBackfill(p);
       },
-      onResolved: async (id, placeName) => {
+      onResolved: async (id, place) => {
         const target = photosRef.current.find((x) => x.id === id);
-        if (!target || target.placeName) return;
-        const updated: PhotoItem = { ...target, placeName };
+        if (!target || !needsCityBackfill(target)) return;
+        const updated: PhotoItem = {
+          ...target,
+          placeName: target.placeName || place.placeName,
+          adminCityAdcode: place.adminCityAdcode,
+          adminCityName: place.adminCityName,
+        };
         photosRef.current = photosRef.current.map((x) => (x.id === id ? updated : x));
-        setPhotos((prev) => prev.map((x) => (x.id === id && !x.placeName ? { ...x, placeName } : x)));
+        setPhotos((prev) => prev.map((x) => (x.id === id ? updated : x)));
         await savePhoto(updated);
       },
     });
@@ -304,8 +311,16 @@ export default function App() {
     async (photoId: string, lat: number, lng: number) => {
       const target = photos.find((p) => p.id === photoId);
       if (!target) return;
-      const placeName = await reverseGeocode(lat, lng);
-      const updated: PhotoItem = { ...target, lat, lng, placeName };
+      const place = await reverseGeocodePlace(lat, lng);
+      const placeName = place?.placeName ?? (await reverseGeocode(lat, lng));
+      const updated: PhotoItem = {
+        ...target,
+        lat,
+        lng,
+        placeName,
+        adminCityAdcode: place?.adminCityAdcode ?? '',
+        adminCityName: place?.adminCityName ?? '',
+      };
       await savePhoto(updated);
       setPhotos((prev) => prev.map((p) => (p.id === photoId ? updated : p)));
       pushToast(`已移动「${target.title}」至 ${placeName}`, 'success');
@@ -328,8 +343,16 @@ export default function App() {
         const target = photos.find((p) => p.id === pinMode.photoId);
         setPinMode(null);
         if (!target) return;
-        const placeName = await reverseGeocode(lat, lng);
-        const updated: PhotoItem = { ...target, lat, lng, placeName };
+        const place = await reverseGeocodePlace(lat, lng);
+        const placeName = place?.placeName ?? (await reverseGeocode(lat, lng));
+        const updated: PhotoItem = {
+          ...target,
+          lat,
+          lng,
+          placeName,
+          adminCityAdcode: place?.adminCityAdcode ?? '',
+          adminCityName: place?.adminCityName ?? '',
+        };
         await savePhoto(updated);
         setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
         setPinsVisible(true);
@@ -341,8 +364,16 @@ export default function App() {
         const [currentId, ...rest] = pinMode.photoIds;
         const target = photos.find((p) => p.id === currentId);
         if (target) {
-          const placeName = await reverseGeocode(lat, lng);
-          const updated: PhotoItem = { ...target, lat, lng, placeName };
+          const place = await reverseGeocodePlace(lat, lng);
+          const placeName = place?.placeName ?? (await reverseGeocode(lat, lng));
+          const updated: PhotoItem = {
+            ...target,
+            lat,
+            lng,
+            placeName,
+            adminCityAdcode: place?.adminCityAdcode ?? '',
+            adminCityName: place?.adminCityName ?? '',
+          };
           await savePhoto(updated);
           setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
           setPinsVisible(true);
@@ -525,9 +556,9 @@ export default function App() {
         ref={mapRef}
         photos={displayedPhotos}
         mapStyle={mapStyle}
-        clusterDensity={clusterDensity}
         pinsVisible={pinsVisible}
         trajectoryEnabled={trajectoryEnabled}
+        footprintEnabled={footprintEnabled}
         dragRelocateEnabled={dragRelocateEnabled}
         selectedPhotoId={lightboxPhotoId}
         userLocation={userLocation}
@@ -548,18 +579,6 @@ export default function App() {
         unpinnedCount={unpinnedPhotos.length}
         mapStyle={mapStyle}
         onMapStyleChange={setMapStyle}
-        clusterDensity={clusterDensity}
-        onClusterDensityChange={(d) => {
-          setClusterDensity(d);
-          pushToast(
-            d === 'compact'
-              ? '已切换为紧凑折叠：邻近照片更多合并隐藏'
-              : d === 'expanded'
-              ? '已切换为宽松展开：尽量展示单张照片'
-              : '已恢复苹果相册标准聚合',
-            'info'
-          );
-        }}
         pinsVisible={pinsVisible}
         trajectoryEnabled={trajectoryEnabled}
         onToggleTrajectory={() => {
@@ -570,11 +589,26 @@ export default function App() {
             'info'
           );
         }}
+        footprintEnabled={footprintEnabled}
+        visitedCityCount={visitedCities.length}
+        onToggleFootprint={() => {
+          const next = !footprintEnabled;
+          setFootprintEnabled(next);
+          pushToast(
+            next
+              ? visitedCities.length > 0
+                ? `已高亮 ${visitedCities.length} 个去过的城市（按拍照位置估算）`
+                : '已开启足迹，正在根据照片位置识别城市'
+              : '已关闭城市足迹高亮',
+            'info'
+          );
+        }}
         onTogglePinsVisible={() => {
-          setPinsVisible((v) => {
-            pushToast(v ? '已折叠隐藏地图上的全部照片标记' : '已重新显示地图照片标记', 'info');
-            return !v;
-          });
+          pushToast(
+            pinsVisible ? '已折叠隐藏地图上的全部照片标记' : '已重新显示地图照片标记',
+            'info'
+          );
+          setPinsVisible((v) => !v);
         }}
         onlyFavorites={onlyFavorites}
         onToggleOnlyFavorites={() => setOnlyFavorites((v) => !v)}
@@ -656,13 +690,10 @@ export default function App() {
         }}
         onToggleDragRelocate={() => {
           setPinMode(null);
-          setDragRelocateEnabled((v) => {
-            if (!v) {
-              setClusterDensity('expanded');
-              pushToast('已开启拖拽调整，单张照片卡片可直接拖动改位置', 'info');
-            }
-            return !v;
-          });
+          if (!dragRelocateEnabled) {
+            pushToast('已开启拖拽调整，单张照片卡片可直接拖动改位置', 'info');
+          }
+          setDragRelocateEnabled((v) => !v);
         }}
         onZoomIn={() => mapRef.current?.zoomIn()}
         onZoomOut={() => mapRef.current?.zoomOut()}

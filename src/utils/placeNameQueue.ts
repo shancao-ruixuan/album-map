@@ -1,5 +1,6 @@
-import { reverseGeocodeStrict } from './geocode';
+import { reverseGeocodePlace } from './geocode';
 import { getRegion } from './region';
+import type { ReversePlaceResult } from './cityAdmin';
 
 /**
  * 后台地名补全队列。
@@ -19,8 +20,8 @@ export interface PlaceNameTask {
 interface QueueOptions {
   /** 出队时再确认一次是否仍需要解析（照片可能已被删除/已有地名） */
   isNeeded: (id: string) => boolean;
-  /** 解析成功后回调 */
-  onResolved: (id: string, placeName: string) => void | Promise<void>;
+  /** 解析成功后回调（含城市 adcode，海外城市码为空字符串） */
+  onResolved: (id: string, place: ReversePlaceResult) => void | Promise<void>;
 }
 
 const queued = new Set<string>();
@@ -48,9 +49,9 @@ async function runWorker(): Promise<void> {
         lastGlobalRequestAt = Date.now();
       }
 
-      const name = await reverseGeocodeStrict(task.lat, task.lng);
-      if (name && options && options.isNeeded(task.id)) {
-        await options.onResolved(task.id, name);
+      const place = await reverseGeocodePlace(task.lat, task.lng);
+      if (place && options && options.isNeeded(task.id)) {
+        await options.onResolved(task.id, place);
       }
     }
   } finally {

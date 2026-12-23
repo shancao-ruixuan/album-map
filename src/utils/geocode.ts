@@ -1,8 +1,9 @@
 import type { PlaceSearchResult } from '../types/photo';
 import { formatCoords } from './imageUtils';
 import { TIANDITU_KEY, getRegion } from './region';
+import { cityFromPlaceName, cityFromTiandituComponent, type ReversePlaceResult } from './cityAdmin';
 
-const reverseCache = new Map<string, string>();
+const reverseCache = new Map<string, ReversePlaceResult>();
 
 const TIANDITU_TIMEOUT_MS = 4000;
 
@@ -18,8 +19,8 @@ async function fetchJson(url: string, timeoutMs: number): Promise<any> {
   }
 }
 
-/** 天地图逆地理编码：坐标 → “城市 · 区县”，失败或境外返回 null */
-async function reverseGeocodeTianditu(lat: number, lng: number): Promise<string | null> {
+/** 天地图逆地理编码：地名 + 地级市 adcode。境外或失败返回 null */
+async function reverseGeocodeTianditu(lat: number, lng: number): Promise<ReversePlaceResult | null> {
   try {
     const postStr = encodeURIComponent(JSON.stringify({ lon: lng, lat, ver: 1 }));
     const data = await fetchJson(
@@ -33,7 +34,14 @@ async function reverseGeocodeTianditu(lat: number, lng: number): Promise<string 
     const city = comp.city || comp.province || '';
     const sub = comp.county || comp.town || comp.road || '';
     const formatted = [city, sub].filter(Boolean).slice(0, 2).join(' · ');
-    return formatted || null;
+    if (!formatted) return null;
+    const admin = cityFromTiandituComponent(comp);
+    const fromName = cityFromPlaceName(formatted);
+    return {
+      placeName: formatted,
+      adminCityAdcode: admin?.adcode || fromName?.adcode || '',
+      adminCityName: admin?.name || fromName?.name || '',
+    };
   } catch {
     return null;
   }
@@ -128,18 +136,30 @@ const LOCAL_PLACES: PlaceSearchResult[] = [
   { name: '旧金山 · 金门大桥', displayName: '美国加州旧金山金门大桥', lat: 37.8199, lng: -122.4783, zoom: 13 },
 ];
 
-/** 逆地理编码：成功返回地名，所有来源都失败返回 null（失败结果不缓存，可稍后重试） */
-export async function reverseGeocodeStrict(lat: number, lng: number): Promise<string | null> {
+function withNameFallback(result: ReversePlaceResult): ReversePlaceResult {
+  if (result.adminCityAdcode) return result;
+  const fromName = cityFromPlaceName(result.placeName);
+  if (!fromName) return result;
+  return {
+    ...result,
+    adminCityAdcode: fromName.adcode,
+    adminCityName: fromName.name,
+  };
+}
+
+/** 逆地理：地名 + 可选城市码。失败返回 null（失败结果不缓存，可稍后重试） */
+export async function reverseGeocodePlace(lat: number, lng: number): Promise<ReversePlaceResult | null> {
   const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
   const cached = reverseCache.get(key);
   if (cached) return cached;
 
   // 国内网络：优先天地图（快、中文准确）；境外坐标或失败时继续走下面的 Nominatim
   if (getRegion() === 'cn') {
-    const name = await reverseGeocodeTianditu(lat, lng);
-    if (name) {
-      reverseCache.set(key, name);
-      return name;
+    const place = await reverseGeocodeTianditu(lat, lng);
+    if (place) {
+      const resolved = withNameFallback(place);
+      reverseCache.set(key, resolved);
+      return resolved;
     }
   }
 
@@ -171,13 +191,23 @@ export async function reverseGeocodeStrict(lat: number, lng: number): Promise<st
         '';
       const formatted = [city, sub].filter(Boolean).slice(0, 2).join(' · ');
       if (formatted) {
-        reverseCache.set(key, formatted);
-        return formatted;
+        const resolved = withNameFallback({
+          placeName: formatted,
+          adminCityAdcode: '',
+          adminCityName: '',
+        });
+        reverseCache.set(key, resolved);
+        return resolved;
       }
     }
     if (typeof data?.name === 'string' && data.name.trim()) {
-      reverseCache.set(key, data.name.trim());
-      return data.name.trim();
+      const resolved = withNameFallback({
+        placeName: data.name.trim(),
+        adminCityAdcode: '',
+        adminCityName: '',
+      });
+      reverseCache.set(key, resolved);
+      return resolved;
     }
   } catch {
     // 网络失败：交给调用方决定如何兜底
@@ -186,11 +216,21 @@ export async function reverseGeocodeStrict(lat: number, lng: number): Promise<st
   return null;
 }
 
+/** 逆地理编码：成功返回地名，所有来源都失败返回 null */
+export async function reverseGeocodeStrict(lat: number, lng: number): Promise<string | null> {
+  const place = await reverseGeocodePlace(lat, lng);
+  return place?.placeName ?? null;
+}
+
 export async function reverseGeocode(lat: number, lng: number): Promise<string> {
-  const name = await reverseGeocodeStrict(lat, lng);
-  if (name) return name;
+  const place = await reverseGeocodePlace(lat, lng);
+  if (place) return place.placeName;
   const fallback = formatCoords(lat, lng);
-  reverseCache.set(`${lat.toFixed(3)},${lng.toFixed(3)}`, fallback);
+  reverseCache.set(`${lat.toFixed(3)},${lng.toFixed(3)}`, {
+    placeName: fallback,
+    adminCityAdcode: '',
+    adminCityName: '',
+  });
   return fallback;
 }
 

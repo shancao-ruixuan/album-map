@@ -1,5 +1,6 @@
 import type { PhotoDraft } from '../types/photo';
 import { dataUrlToBlob } from './blob';
+import { demoCityFields } from './cityAdmin';
 
 interface SceneSpec {
   id: string;
@@ -737,6 +738,7 @@ export function generateDemoPhotos(): PhotoDraft[] {
       title: spec.title,
       note: spec.note,
       placeName: spec.placeName,
+      ...demoCityFields(spec.placeName),
       lat: spec.lat,
       lng: spec.lng,
       takenAt,

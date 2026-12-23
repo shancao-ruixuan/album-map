@@ -17,7 +17,7 @@ import {
   processCanvasCapture,
   processImageFile,
 } from '../utils/imageUtils';
-import { reverseGeocode } from '../utils/geocode';
+import { reverseGeocodePlace } from '../utils/geocode';
 
 interface CameraModalProps {
   open: boolean;
@@ -184,8 +184,13 @@ export function CameraModal({
     }
 
     let placeName: string | undefined;
+    let adminCityAdcode: string | undefined;
+    let adminCityName: string | undefined;
     if (lat !== null && lng !== null) {
-      placeName = await reverseGeocode(lat, lng);
+      const place = await reverseGeocodePlace(lat, lng);
+      placeName = place?.placeName;
+      adminCityAdcode = place?.adminCityAdcode;
+      adminCityName = place?.adminCityName;
     }
 
     const now = Date.now();
@@ -198,6 +203,8 @@ export function CameraModal({
       lat,
       lng,
       placeName,
+      adminCityAdcode,
+      adminCityName,
       takenAt: now,
       createdAt: now,
       source: 'camera',

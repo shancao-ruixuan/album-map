@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test:backup": "tsx scripts/backup-selftest.ts"
+    "test:backup": "tsx scripts/backup-selftest.ts",
+    "test:footprint": "tsx scripts/footprint-selftest.ts"
   },
   "dependencies": {
     "exifr": "^7.1.3",
