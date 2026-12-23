@@ -19,7 +19,11 @@ async function fetchBound(adcode: string): Promise<GeoJsonObject | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    // DataV CDN 对非 datav.aliyun.com 的 Referer 返回 403；生产站点需不带 Referer
+    const res = await fetch(url, {
+      signal: controller.signal,
+      referrerPolicy: 'no-referrer',
+    });
     if (!res.ok) return null;
     const data: unknown = await res.json();
     return isGeoJson(data) ? data : null;
